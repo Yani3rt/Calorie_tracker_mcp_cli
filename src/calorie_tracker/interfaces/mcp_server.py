@@ -10,8 +10,9 @@ from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 from pydantic import ValidationError as PydanticValidationError
 
 from calorie_tracker.application.results import failure, success
@@ -31,55 +32,67 @@ from calorie_tracker.interfaces.contracts import (
     MealFilterRequest,
     MealItemRequest,
     MealPatchRequest,
+    StrictRequest,
     SummaryRequest,
 )
 from calorie_tracker.ports.repository import RevisionRecord
 
 logger = logging.getLogger(__name__)
 
-
-class _StrictFastMCP(FastMCP[Any]):
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        tool = self._tool_manager.get_tool(name)
-        if tool is not None:
-            fields = tool.parameters.get("properties", {})
-            unknown = sorted(set(arguments) - set(fields))
-            if unknown:
-                return failure(
-                    ValidationError(
-                        "Request validation failed.",
-                        {
-                            "errors": [
-                                {
-                                    "type": "extra_forbidden",
-                                    "loc": [field],
-                                    "msg": "Extra inputs are not permitted",
-                                    "input": arguments[field],
-                                }
-                                for field in unknown
-                            ]
-                        },
-                    )
-                )
-        return await super().call_tool(name, arguments)
-
-
-mcp = _StrictFastMCP(
-    "Calorie Tracker",
-    instructions=(
-        "Store and query caller-supplied calorie and protein estimates. "
-        "The caller supplies every estimate; all dates use the configured profile timezone."
-    ),
-    json_response=True,
-    log_level="ERROR",
-)
-
 Envelope = dict[str, Any]
 Operation = Callable[[ServiceContainer], Envelope]
+ToolFunction = Callable[..., Envelope]
 NonNegativeCalories = Annotated[int, Field(strict=True, ge=0)]
 PositiveCalories = Annotated[int, Field(strict=True, gt=0)]
 PositiveRevision = Annotated[int, Field(strict=True, ge=1)]
 PageLimit = Annotated[int, Field(strict=True, ge=1, le=200)]
+
+
+class _MealIdRequest(StrictRequest):
+    meal_id: str
+    include_deleted: bool = False
+
+
+class _UpdateMealRequest(StrictRequest):
+    meal_id: str
+    expected_revision: PositiveRevision
+    patch: MealPatchRequest
+
+
+class _RevisionMealRequest(StrictRequest):
+    meal_id: str
+    expected_revision: PositiveRevision
+
+
+class _MealHistoryRequest(StrictRequest):
+    meal_id: str
+    include_snapshots: bool = False
+
+
+class _GoalsForDateRequest(StrictRequest):
+    date: Date
+
+
+class _RawArgumentsTool(Tool):
+    request_model: type[BaseModel] = Field(exclude=True)
+
+    async def run(
+        self,
+        arguments: dict[str, Any],
+        context: Any = None,
+        convert_result: bool = False,
+    ) -> Any:
+        del context, convert_result
+        try:
+            request = self.request_model.model_validate(arguments)
+        except PydanticValidationError as error:
+            return _validation_failure(error)
+        values = {
+            field.alias or name: getattr(request, name)
+            for name, field in request.__class__.model_fields.items()
+        }
+        return self.fn(**values)
+
 
 _READ_ONLY = ToolAnnotations(
     readOnlyHint=True,
@@ -157,10 +170,47 @@ def _revision_dict(record: RevisionRecord) -> dict[str, object]:
     }
 
 
-@mcp.tool(
+_REGISTERED_TOOLS: list[Tool] = []
+
+
+def _tool(
+    *,
+    request_model: type[BaseModel],
+    description: str,
+    annotations: ToolAnnotations,
+) -> Callable[[ToolFunction], ToolFunction]:
+    def decorator(function: ToolFunction) -> ToolFunction:
+        registered = Tool.from_function(
+            function,
+            description=description,
+            annotations=annotations,
+            structured_output=True,
+        )
+        _REGISTERED_TOOLS.append(
+            _RawArgumentsTool(
+                fn=registered.fn,
+                name=registered.name,
+                title=registered.title,
+                description=registered.description,
+                parameters=request_model.model_json_schema(by_alias=True),
+                fn_metadata=registered.fn_metadata,
+                is_async=registered.is_async,
+                context_kwarg=registered.context_kwarg,
+                annotations=registered.annotations,
+                icons=registered.icons,
+                meta=registered.meta,
+                request_model=request_model,
+            )
+        )
+        return function
+
+    return decorator
+
+
+@_tool(
+    request_model=LogMealRequest,
     description="Log a meal using caller-supplied estimates and an idempotency key.",
     annotations=_IDEMPOTENT_ADDITIVE,
-    structured_output=True,
 )
 def log_meal(
     idempotency_key: str,
@@ -205,10 +255,10 @@ def log_meal(
     return _execute(operation)
 
 
-@mcp.tool(
+@_tool(
+    request_model=_MealIdRequest,
     description="Get one meal by its server-generated id.",
     annotations=_READ_ONLY,
-    structured_output=True,
 )
 def get_meal(meal_id: str, include_deleted: bool = False) -> Envelope:
     return _execute(
@@ -218,10 +268,10 @@ def get_meal(meal_id: str, include_deleted: bool = False) -> Envelope:
     )
 
 
-@mcp.tool(
+@_tool(
+    request_model=MealFilterRequest,
     description="List meals using bounded profile-local filters.",
     annotations=_READ_ONLY,
-    structured_output=True,
 )
 def list_meals(
     start_date: Date | None = None,
@@ -262,10 +312,10 @@ def list_meals(
     return _execute(operation)
 
 
-@mcp.tool(
+@_tool(
+    request_model=_UpdateMealRequest,
     description="Update selected meal fields after checking its expected revision.",
     annotations=_DESTRUCTIVE,
-    structured_output=True,
 )
 def update_meal(
     meal_id: str, expected_revision: PositiveRevision, patch: MealPatchRequest
@@ -281,10 +331,10 @@ def update_meal(
     )
 
 
-@mcp.tool(
+@_tool(
+    request_model=_RevisionMealRequest,
     description="Soft-delete a meal after checking its expected revision.",
     annotations=_DESTRUCTIVE,
-    structured_output=True,
 )
 def delete_meal(meal_id: str, expected_revision: PositiveRevision) -> Envelope:
     return _execute(
@@ -294,10 +344,10 @@ def delete_meal(meal_id: str, expected_revision: PositiveRevision) -> Envelope:
     )
 
 
-@mcp.tool(
+@_tool(
+    request_model=_RevisionMealRequest,
     description="Restore a soft-deleted meal after checking its expected revision.",
     annotations=_RESTORATIVE,
-    structured_output=True,
 )
 def restore_meal(meal_id: str, expected_revision: PositiveRevision) -> Envelope:
     return _execute(
@@ -307,10 +357,10 @@ def restore_meal(meal_id: str, expected_revision: PositiveRevision) -> Envelope:
     )
 
 
-@mcp.tool(
+@_tool(
+    request_model=_MealHistoryRequest,
     description="Get immutable revision history for one meal.",
     annotations=_READ_ONLY,
-    structured_output=True,
 )
 def get_meal_history(meal_id: str, include_snapshots: bool = False) -> Envelope:
     return _execute(
@@ -327,10 +377,10 @@ def get_meal_history(meal_id: str, include_snapshots: bool = False) -> Envelope:
     )
 
 
-@mcp.tool(
+@_tool(
+    request_model=GoalsRequest,
     description="Set effective-dated daily calorie and protein goals.",
     annotations=_ADDITIVE,
-    structured_output=True,
 )
 def set_goals(
     effective_from_date: Date,
@@ -358,10 +408,10 @@ def set_goals(
     return _execute(operation)
 
 
-@mcp.tool(
+@_tool(
+    request_model=_GoalsForDateRequest,
     description="Get the goals applicable on a profile-local date.",
     annotations=_READ_ONLY,
-    structured_output=True,
 )
 def get_goals(date: Date) -> Envelope:
     def operation(services: ServiceContainer) -> Envelope:
@@ -373,10 +423,10 @@ def get_goals(date: Date) -> Envelope:
     return _execute(operation)
 
 
-@mcp.tool(
+@_tool(
+    request_model=SummaryRequest,
     description="Summarize meals for one date or an inclusive date range.",
     annotations=_READ_ONLY,
-    structured_output=True,
 )
 def get_summary(
     date: Date | None = None,
@@ -393,10 +443,10 @@ def get_summary(
     return _execute(operation)
 
 
-@mcp.tool(
+@_tool(
+    request_model=ExportRequest,
     description="Export a bounded meal page as JSON or CSV, inline or to a local path.",
     annotations=_DESTRUCTIVE,
-    structured_output=True,
 )
 def export_meals(
     format: str = "json",
@@ -424,8 +474,16 @@ def export_meals(
     return _execute(operation)
 
 
-for _tool in mcp._tool_manager.list_tools():
-    _tool.parameters["additionalProperties"] = False
+mcp = FastMCP(
+    "Calorie Tracker",
+    instructions=(
+        "Store and query caller-supplied calorie and protein estimates. "
+        "The caller supplies every estimate; all dates use the configured profile timezone."
+    ),
+    json_response=True,
+    log_level="ERROR",
+    tools=_REGISTERED_TOOLS,
+)
 
 
 def main() -> None:

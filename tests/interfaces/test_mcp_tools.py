@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import anyio
+import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, ListToolsResult
@@ -129,5 +130,74 @@ def test_tool_request_contract_rejects_unknown_fields(tmp_path: Path) -> None:
             "unknown_field": "must not be ignored",
         },
     )
+    assert result.isError is False
     assert result.structuredContent is not None
+    assert result.structuredContent["error"]["code"] == "validation_error"
+
+
+@pytest.mark.parametrize(
+    ("case", "tool_name", "arguments"),
+    [
+        (
+            "missing-required",
+            "log_meal",
+            {
+                "meal_type": "lunch",
+                "estimated_total_calories": 500,
+                "estimated_total_protein_g": 35,
+                "confidence": "medium",
+                "raw_text": "Missing key",
+            },
+        ),
+        (
+            "wrong-type",
+            "log_meal",
+            {
+                "idempotency_key": "wrong-type",
+                "meal_type": "lunch",
+                "estimated_total_calories": "500",
+                "estimated_total_protein_g": 35,
+                "confidence": "medium",
+                "raw_text": "String calories",
+            },
+        ),
+        (
+            "out-of-bounds",
+            "delete_meal",
+            {"meal_id": "not-used", "expected_revision": 0},
+        ),
+        (
+            "nested-extra",
+            "log_meal",
+            {
+                "idempotency_key": "nested-extra",
+                "meal_type": "lunch",
+                "estimated_total_calories": 500,
+                "estimated_total_protein_g": 35,
+                "confidence": "medium",
+                "raw_text": "Nested extra",
+                "items": [
+                    {
+                        "name": "Soup",
+                        "estimated_calories": 200,
+                        "estimated_protein_g": 8,
+                        "confidence": "medium",
+                        "unknown_item_field": True,
+                    }
+                ],
+            },
+        ),
+    ],
+)
+def test_ordinary_invalid_inputs_use_structured_validation_envelope(
+    tmp_path: Path,
+    case: str,
+    tool_name: str,
+    arguments: dict[str, object],
+) -> None:
+    result = call_tool(tmp_path / f"{case}.db", tool_name, arguments)
+
+    assert result.isError is False
+    assert result.structuredContent is not None
+    assert result.structuredContent["ok"] is False
     assert result.structuredContent["error"]["code"] == "validation_error"
