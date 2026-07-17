@@ -56,6 +56,7 @@ class SQLiteRepository:
     @classmethod
     def open(cls, settings: Settings) -> "SQLiteRepository":
         cls._validate_timezone(settings.initial_timezone)
+        connection: sqlite3.Connection | None = None
         try:
             cls._prepare_database_path(settings.db_path)
             connection = sqlite3.connect(settings.db_path, isolation_level=None)
@@ -71,7 +72,18 @@ class SQLiteRepository:
             repository.initialize()
             return repository
         except sqlite3.Error as error:
+            cls._close_failed_connection(connection)
             raise StorageError() from error
+        except BaseException:
+            cls._close_failed_connection(connection)
+            raise
+
+    @staticmethod
+    def _close_failed_connection(connection: sqlite3.Connection | None) -> None:
+        if connection is None:
+            return
+        with suppress(Exception):
+            connection.close()
 
     @staticmethod
     def _enable_wal(connection: sqlite3.Connection) -> None:

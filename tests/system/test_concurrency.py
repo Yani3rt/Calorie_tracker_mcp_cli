@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import subprocess
 import time
@@ -21,7 +22,12 @@ def _meal_payload(key: str, *, label: str = "Concurrent lunch") -> dict[str, obj
     }
 
 
-def _start_add(db: Path, payload: dict[str, object]) -> subprocess.Popen[str]:
+def _start_add(
+    db: Path, payload: dict[str, object], *, warnings: str | None = None
+) -> subprocess.Popen[str]:
+    environment = os.environ.copy()
+    if warnings is not None:
+        environment["PYTHONWARNINGS"] = warnings
     return subprocess.Popen(
         [
             str(CLI),
@@ -35,6 +41,7 @@ def _start_add(db: Path, payload: dict[str, object]) -> subprocess.Popen[str]:
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=environment,
     )
 
 
@@ -88,7 +95,7 @@ def test_writer_times_out_as_sanitized_storage_error(tmp_path: Path) -> None:
     lock = sqlite3.connect(db, isolation_level=None)
     lock.execute("BEGIN IMMEDIATE")
     started = time.monotonic()
-    process = _start_add(db, _meal_payload("blocked-writer"))
+    process = _start_add(db, _meal_payload("blocked-writer"), warnings="default")
     try:
         returncode, envelope, stderr = _finish(process, timeout=7)
     finally:

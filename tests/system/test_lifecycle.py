@@ -112,11 +112,29 @@ def test_complete_empty_database_cli_lifecycle(tmp_path: Path) -> None:
         today.isoformat(),
     )["summary"]
     assert (daily["meal_count"], daily["total_calories"]) == (1, 700)
+    assert daily["days"][0]["goal"] == goals[1]
+    assert daily["days"][0]["remaining_calories"] == 1_500
+    assert daily["days"][0]["remaining_protein_g"] == 92
+    assert daily["days"][0]["calorie_percentage"] == 31.8
+    assert daily["days"][0]["protein_percentage"] == 29.2
     assert (period["tracked_days"], period["meal_count"], period["total_calories"]) == (
         2,
         2,
         1_110,
     )
+    period_days = {day["local_date"]: day for day in period["days"]}
+    historical_day = period_days[historical_date.isoformat()]
+    current_day = period_days[today.isoformat()]
+    assert historical_day["goal"] == goals[0]
+    assert historical_day["remaining_calories"] == 1_490
+    assert historical_day["remaining_protein_g"] == 82
+    assert historical_day["calorie_percentage"] == 21.6
+    assert historical_day["protein_percentage"] == 18.0
+    assert current_day["goal"] == goals[1]
+    assert current_day["remaining_calories"] == 1_500
+    assert current_day["remaining_protein_g"] == 92
+    assert current_day["calorie_percentage"] == 31.8
+    assert current_day["protein_percentage"] == 29.2
 
     current_id = current["id"]
     updated = _run_cli(
