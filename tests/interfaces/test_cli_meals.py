@@ -2,6 +2,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 CLI = Path(__file__).parents[2] / ".venv" / "bin" / "calorie-tracker"
 
 
@@ -129,3 +131,32 @@ def test_idempotency_conflict_uses_exit_four(tmp_path: Path) -> None:
     result = run_cli(db, "meal", "add", "--input-json", json.dumps(payload))
     assert result.returncode == 4
     assert "Traceback" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "extra_arguments"),
+    [
+        ("get", ()),
+        ("update", ("--expected-revision", "1", "--input-json", '{"notes":null}')),
+        ("delete", ("--expected-revision", "1")),
+        ("restore", ("--expected-revision", "1")),
+        ("history", ()),
+    ],
+)
+def test_meal_commands_reject_positional_and_named_ids_before_dispatch(
+    tmp_path: Path, command: str, extra_arguments: tuple[str, ...]
+) -> None:
+    db = tmp_path / "must-not-exist.db"
+    result = run_cli(
+        db,
+        "meal",
+        command,
+        "positional-id",
+        "--id",
+        "named-id",
+        *extra_arguments,
+    )
+    assert result.returncode == 2
+    assert result.stderr == ""
+    assert json.loads(result.stdout)["error"]["code"] == "validation_error"
+    assert not db.exists()

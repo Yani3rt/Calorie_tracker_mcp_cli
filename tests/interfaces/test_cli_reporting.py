@@ -69,3 +69,56 @@ def test_export_format_is_independent_of_result_output(tmp_path: Path) -> None:
     unsupported = run_cli(db, "export", "--format", "json", "--output", "table")
     assert unsupported.returncode == 2
     assert json.loads(unsupported.stdout)["error"]["code"] == "validation_error"
+
+
+def test_profile_rejects_positional_and_named_timezones_before_dispatch(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "must-not-exist.db"
+    result = run_cli(
+        db,
+        "profile",
+        "set-timezone",
+        "UTC",
+        "--timezone",
+        "America/New_York",
+    )
+    assert result.returncode == 2
+    assert result.stderr == ""
+    assert json.loads(result.stdout)["error"]["code"] == "validation_error"
+    assert not db.exists()
+
+
+def test_backup_rejects_positional_and_named_paths_before_dispatch(tmp_path: Path) -> None:
+    db = tmp_path / "must-not-exist.db"
+    positional = tmp_path / "positional.db"
+    named = tmp_path / "named.db"
+    result = run_cli(
+        db,
+        "db",
+        "backup",
+        str(positional),
+        "--output-path",
+        str(named),
+    )
+    assert result.returncode == 2
+    assert result.stderr == ""
+    assert json.loads(result.stdout)["error"]["code"] == "validation_error"
+    assert not db.exists()
+    assert not positional.exists()
+    assert not named.exists()
+
+
+def test_export_does_not_accept_an_ambiguous_positional_output_path(tmp_path: Path) -> None:
+    db = tmp_path / "must-not-exist.db"
+    result = run_cli(
+        db,
+        "export",
+        str(tmp_path / "positional.json"),
+        "--output-path",
+        str(tmp_path / "named.json"),
+    )
+    assert result.returncode == 2
+    assert result.stderr == ""
+    assert json.loads(result.stdout)["error"]["code"] == "validation_error"
+    assert not db.exists()

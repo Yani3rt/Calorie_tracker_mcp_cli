@@ -39,6 +39,17 @@ class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         raise ValidationError(message.capitalize() + ".")
 
+    def print_help(self, file: object = None) -> NoReturn:
+        del file
+        raise _HelpRequested(self.format_usage().strip(), self.format_help())
+
+
+class _HelpRequested(Exception):
+    def __init__(self, usage: str, text: str) -> None:
+        super().__init__(usage)
+        self.usage = usage
+        self.text = text
+
 
 @dataclass(frozen=True, slots=True)
 class ServiceContainer:
@@ -175,6 +186,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             output = render_json(envelope, pretty=namespace.pretty)
         sys.stdout.write(output)
         return 0
+    except _HelpRequested as help_request:
+        envelope = success({"help": {"usage": help_request.usage, "text": help_request.text}})
+        sys.stdout.write(render_json(envelope, pretty=pretty))
+        return 0
     except PydanticValidationError as error:
         domain_error = ValidationError(
             "Request validation failed.",
@@ -236,20 +251,10 @@ def _preflight(namespace: argparse.Namespace) -> None:
         expected_revision = getattr(namespace, "expected_revision", None)
         if expected_revision is not None and expected_revision < 1:
             raise ValidationError("Expected revision must be a positive integer.")
-    if (
-        namespace.command == "profile"
-        and namespace.profile_command == "set-timezone"
-        and namespace.timezone_option is None
-        and namespace.timezone is None
-    ):
-        raise ValidationError("Timezone is required.")
-    if (
-        namespace.command == "db"
-        and namespace.db_command == "backup"
-        and namespace.output_path_option is None
-        and namespace.output_path is None
-    ):
-        raise ValidationError("Backup output path is required.")
+    if namespace.command == "profile" and namespace.profile_command == "set-timezone":
+        _required_timezone(namespace)
+    if namespace.command == "db" and namespace.db_command == "backup":
+        _required_backup_path(namespace)
 
 
 def _execute(namespace: argparse.Namespace) -> tuple[dict[str, Any], str]:
@@ -306,19 +311,14 @@ def _dispatch(
         if namespace.profile_command == "show":
             profile = services.admin.profile()
         else:
-            timezone = namespace.timezone_option or namespace.timezone
-            if timezone is None:
-                raise ValidationError("Timezone is required.")
-            profile = services.admin.set_timezone(timezone)
+            profile = services.admin.set_timezone(_required_timezone(namespace))
         return success({"profile": _profile_dict(profile)}), "profile"
     if namespace.command == "db":
         if namespace.db_command in {"info", "migrate"}:
             report = services.admin.doctor().to_dict()
             key = "database" if namespace.db_command == "info" else "migration"
             return success({key: report}), "db-info"
-        output_path = namespace.output_path_option or namespace.output_path
-        if output_path is None:
-            raise ValidationError("Backup output path is required.")
+        output_path = _required_backup_path(namespace)
         backup_result = services.admin.backup(output_path, overwrite=namespace.overwrite)
         return success({"backup": backup_result.to_dict()}), "backup"
     raise ValidationError("A command is required.")
@@ -443,10 +443,42 @@ def _filter_values(namespace: argparse.Namespace) -> dict[str, object]:
 
 
 def _required_meal_id(namespace: argparse.Namespace) -> str:
-    meal_id = namespace.meal_id_option or namespace.meal_id
+    if namespace.meal_id is not None and namespace.meal_id_option is not None:
+        raise ValidationError("Provide the meal id either positionally or with --id, not both.")
+    meal_id = (
+        namespace.meal_id_option if namespace.meal_id_option is not None else namespace.meal_id
+    )
     if meal_id is None or not str(meal_id).strip():
         raise ValidationError("Meal id is required.")
     return str(meal_id).strip()
+
+
+def _required_timezone(namespace: argparse.Namespace) -> str:
+    if namespace.timezone is not None and namespace.timezone_option is not None:
+        raise ValidationError(
+            "Provide the timezone either positionally or with --timezone, not both."
+        )
+    timezone = (
+        namespace.timezone_option if namespace.timezone_option is not None else namespace.timezone
+    )
+    if timezone is None or not str(timezone).strip():
+        raise ValidationError("Timezone is required.")
+    return str(timezone).strip()
+
+
+def _required_backup_path(namespace: argparse.Namespace) -> Path:
+    if namespace.output_path is not None and namespace.output_path_option is not None:
+        raise ValidationError(
+            "Provide the backup path either positionally or with --output-path, not both."
+        )
+    output_path = (
+        namespace.output_path_option
+        if namespace.output_path_option is not None
+        else namespace.output_path
+    )
+    if output_path is None:
+        raise ValidationError("Backup output path is required.")
+    return Path(output_path)
 
 
 def _profile_dict(profile: Profile) -> dict[str, object]:
