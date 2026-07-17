@@ -1,10 +1,12 @@
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
 from typing import Protocol
 
 from calorie_tracker.domain.errors import ValidationError
 from calorie_tracker.domain.models import (
     Confidence,
+    Goal,
     Meal,
     MealDraft,
     MealPatch,
@@ -72,10 +74,57 @@ class Profile:
     timezone: str
 
 
+@dataclass(frozen=True, slots=True)
+class AggregateRow:
+    local_date: date
+    category: str | None
+    meal_count: int
+    total_calories: int
+    total_protein_mg: int
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryAggregateRows:
+    daily: tuple[AggregateRow, ...]
+    meal_types: tuple[AggregateRow, ...]
+    confidences: tuple[AggregateRow, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DatabaseDiagnostics:
+    database_path: Path
+    database_mode: int
+    sqlite_version: str
+    schema_version: int
+    migration_count: int
+    meal_count: int
+    active_meal_count: int
+    goal_count: int
+    integrity_status: str
+    timezone: str
+    timezone_valid: bool
+    json_supported: bool
+    strict_tables_supported: bool
+    backup_supported: bool
+    database_writable: bool
+
+
 class Repository(Protocol):
     def profile(self) -> Profile: ...
 
     def set_timezone(self, timezone: str) -> Profile: ...
+
+    def add_goal(self, goal: Goal) -> Goal: ...
+
+    def goal_for_date(self, on_date: date) -> Goal | None: ...
+
+    def list_goal_history(self) -> tuple[Goal, ...]: ...
+
+    def summary_aggregates(self, start_date: date, end_date: date) -> SummaryAggregateRows: ...
+
+    def diagnostics(self) -> DatabaseDiagnostics: ...
+
+    def backup_database(self, output_path: Path, *, overwrite: bool) -> str: ...
 
     def create_meal(
         self, draft: MealDraft, *, idempotency_key: str

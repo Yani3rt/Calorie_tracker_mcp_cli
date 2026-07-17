@@ -3,6 +3,7 @@ import binascii
 import json
 import os
 import sqlite3
+from contextlib import suppress
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from pathlib import Path
@@ -20,6 +21,7 @@ from calorie_tracker.domain.errors import (
 from calorie_tracker.domain.fingerprint import creation_fingerprint
 from calorie_tracker.domain.models import (
     Confidence,
+    Goal,
     Meal,
     MealDraft,
     MealItem,
@@ -30,10 +32,13 @@ from calorie_tracker.domain.models import (
 )
 from calorie_tracker.domain.time import normalize_meal_time
 from calorie_tracker.ports.repository import (
+    AggregateRow,
+    DatabaseDiagnostics,
     MealFilter,
     Page,
     Profile,
     RevisionRecord,
+    SummaryAggregateRows,
 )
 
 _INITIAL_MIGRATION_VERSION = 1
@@ -153,6 +158,207 @@ class SQLiteRepository:
         except sqlite3.Error as error:
             raise StorageError() from error
         return self.profile()
+
+    def add_goal(self, goal: Goal) -> Goal:
+        try:
+            self.connection.execute(
+                """
+                INSERT INTO goal_history (
+                    effective_from_date, daily_calorie_target,
+                    daily_protein_target_mg, created_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (
+                    goal.effective_from_date.isoformat(),
+                    goal.daily_calorie_target,
+                    self._protein_to_milligrams(goal.daily_protein_g_target),
+                    goal.created_at.isoformat(),
+                ),
+            )
+        except sqlite3.IntegrityError as error:
+            if self._goal_exists(goal.effective_from_date):
+                raise ValidationError("Goals already exist for this effective date.") from None
+            raise StorageError() from error
+        except sqlite3.Error as error:
+            raise StorageError() from error
+        return goal
+
+    def _goal_exists(self, effective_from_date: date) -> bool:
+        try:
+            return (
+                self.connection.execute(
+                    "SELECT 1 FROM goal_history WHERE effective_from_date = ?",
+                    (effective_from_date.isoformat(),),
+                ).fetchone()
+                is not None
+            )
+        except sqlite3.Error:
+            return False
+
+    def goal_for_date(self, on_date: date) -> Goal | None:
+        try:
+            row = self.connection.execute(
+                """
+                SELECT * FROM goal_history
+                WHERE effective_from_date <= ?
+                ORDER BY effective_from_date DESC
+                LIMIT 1
+                """,
+                (on_date.isoformat(),),
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise StorageError() from error
+        return self._goal_from_row(row) if row is not None else None
+
+    def list_goal_history(self) -> tuple[Goal, ...]:
+        try:
+            rows = self.connection.execute(
+                "SELECT * FROM goal_history ORDER BY effective_from_date"
+            ).fetchall()
+        except sqlite3.Error as error:
+            raise StorageError() from error
+        return tuple(self._goal_from_row(row) for row in rows)
+
+    def summary_aggregates(self, start_date: date, end_date: date) -> SummaryAggregateRows:
+        parameters = (start_date.isoformat(), end_date.isoformat())
+        base = "deleted_at IS NULL AND local_date >= ? AND local_date <= ?"
+        try:
+            daily_rows = self.connection.execute(
+                f"""
+                SELECT local_date, NULL AS category, COUNT(*) AS meal_count,
+                       COALESCE(SUM(estimated_total_calories), 0) AS total_calories,
+                       COALESCE(SUM(estimated_total_protein_mg), 0) AS total_protein_mg
+                FROM meals WHERE {base}
+                GROUP BY local_date ORDER BY local_date
+                """,  # noqa: S608
+                parameters,
+            ).fetchall()
+            meal_type_rows = self.connection.execute(
+                f"""
+                SELECT local_date, meal_type AS category, COUNT(*) AS meal_count,
+                       COALESCE(SUM(estimated_total_calories), 0) AS total_calories,
+                       COALESCE(SUM(estimated_total_protein_mg), 0) AS total_protein_mg
+                FROM meals WHERE {base}
+                GROUP BY local_date, meal_type ORDER BY local_date, meal_type
+                """,  # noqa: S608
+                parameters,
+            ).fetchall()
+            confidence_rows = self.connection.execute(
+                f"""
+                SELECT local_date, confidence AS category, COUNT(*) AS meal_count,
+                       COALESCE(SUM(estimated_total_calories), 0) AS total_calories,
+                       COALESCE(SUM(estimated_total_protein_mg), 0) AS total_protein_mg
+                FROM meals WHERE {base}
+                GROUP BY local_date, confidence ORDER BY local_date, confidence
+                """,  # noqa: S608
+                parameters,
+            ).fetchall()
+        except sqlite3.Error as error:
+            raise StorageError() from error
+        return SummaryAggregateRows(
+            daily=tuple(self._aggregate_from_row(row) for row in daily_rows),
+            meal_types=tuple(self._aggregate_from_row(row) for row in meal_type_rows),
+            confidences=tuple(self._aggregate_from_row(row) for row in confidence_rows),
+        )
+
+    def diagnostics(self) -> DatabaseDiagnostics:
+        try:
+            schema_version = int(self.connection.execute("PRAGMA user_version").fetchone()[0])
+            migration_count = int(
+                self.connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
+            )
+            meal_count = int(self.connection.execute("SELECT COUNT(*) FROM meals").fetchone()[0])
+            active_meal_count = int(
+                self.connection.execute(
+                    "SELECT COUNT(*) FROM meals WHERE deleted_at IS NULL"
+                ).fetchone()[0]
+            )
+            goal_count = int(
+                self.connection.execute("SELECT COUNT(*) FROM goal_history").fetchone()[0]
+            )
+            integrity_status = str(self.connection.execute("PRAGMA integrity_check").fetchone()[0])
+            json_supported = self.connection.execute("SELECT json_valid('{}')").fetchone()[0] == 1
+            strict_tables_supported = sqlite3.sqlite_version_info >= (3, 37, 0)
+            profile = self.profile()
+            try:
+                ZoneInfo(profile.timezone)
+                timezone_valid = True
+            except (TypeError, ZoneInfoNotFoundError):
+                timezone_valid = False
+            database_path = self._settings.db_path.resolve()
+            return DatabaseDiagnostics(
+                database_path=database_path,
+                database_mode=os.stat(database_path).st_mode & 0o777,
+                sqlite_version=sqlite3.sqlite_version,
+                schema_version=schema_version,
+                migration_count=migration_count,
+                meal_count=meal_count,
+                active_meal_count=active_meal_count,
+                goal_count=goal_count,
+                integrity_status=integrity_status,
+                timezone=profile.timezone,
+                timezone_valid=timezone_valid,
+                json_supported=bool(json_supported),
+                strict_tables_supported=strict_tables_supported,
+                backup_supported=hasattr(self.connection, "backup"),
+                database_writable=os.access(database_path, os.W_OK),
+            )
+        except sqlite3.Error as error:
+            raise StorageError() from error
+        except OSError as error:
+            raise StorageError() from error
+
+    def backup_database(self, output_path: Path, *, overwrite: bool) -> str:
+        destination = output_path.expanduser().resolve()
+        if destination == self._settings.db_path.resolve():
+            raise ValidationError("Backup path must differ from the database path.")
+        if destination.exists() and not overwrite:
+            raise ValidationError("Backup file already exists.")
+        created = not destination.exists()
+        try:
+            destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(destination.parent, 0o700)
+            if overwrite:
+                destination.unlink(missing_ok=True)
+            target = sqlite3.connect(destination)
+            try:
+                self.connection.backup(target)
+                integrity_status = str(target.execute("PRAGMA integrity_check").fetchone()[0])
+            finally:
+                target.close()
+            os.chmod(destination, 0o600)
+            if integrity_status != "ok":
+                destination.unlink(missing_ok=True)
+                raise StorageError()
+            return integrity_status
+        except ValidationError:
+            raise
+        except (OSError, sqlite3.Error) as error:
+            if created:
+                with suppress(OSError):
+                    destination.unlink(missing_ok=True)
+            raise StorageError() from error
+
+    @classmethod
+    def _goal_from_row(cls, row: sqlite3.Row) -> Goal:
+        return Goal(
+            effective_from_date=date.fromisoformat(str(row["effective_from_date"])),
+            daily_calorie_target=int(row["daily_calorie_target"]),
+            daily_protein_g_target=cls._protein_from_milligrams(
+                int(row["daily_protein_target_mg"])
+            ),
+            created_at=datetime.fromisoformat(str(row["created_at"])),
+        )
+
+    @staticmethod
+    def _aggregate_from_row(row: sqlite3.Row) -> AggregateRow:
+        return AggregateRow(
+            local_date=date.fromisoformat(str(row["local_date"])),
+            category=str(row["category"]) if row["category"] is not None else None,
+            meal_count=int(row["meal_count"]),
+            total_calories=int(row["total_calories"]),
+            total_protein_mg=int(row["total_protein_mg"]),
+        )
 
     @staticmethod
     def _protein_to_milligrams(value: Decimal) -> int:

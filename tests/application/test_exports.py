@@ -1,0 +1,84 @@
+import csv
+import json
+import stat
+from datetime import date, time
+from decimal import Decimal
+
+import pytest
+
+from calorie_tracker.adapters.sqlite_repository import SQLiteRepository
+from calorie_tracker.application.exports import CSV_COLUMNS, ExportService
+from calorie_tracker.config import Settings
+from calorie_tracker.domain.errors import ValidationError
+from calorie_tracker.domain.models import Confidence, MealDraft, MealItemDraft, MealType
+from calorie_tracker.ports.repository import MealFilter
+
+
+def _draft(index: int) -> MealDraft:
+    return MealDraft(
+        local_date=date(2026, 7, 1),
+        local_time=time(8, index),
+        meal_type=MealType.BREAKFAST,
+        meal_label=f"Meal {index}",
+        items=(
+            MealItemDraft(
+                name="egg, large",
+                quantity='1 "large"',
+                estimated_calories=70,
+                estimated_protein_g=Decimal("6.3"),
+                confidence=Confidence.HIGH,
+                notes=None,
+            ),
+        ),
+        estimated_total_calories=100 + index,
+        estimated_total_protein_g=Decimal("10.0"),
+        confidence=Confidence.HIGH,
+        raw_text=f"private, meal {index}\nsecond line",
+        notes='doctor must not show "this"',
+    )
+
+
+def test_json_export_is_canonical_bounded_private_and_overwrite_safe(tmp_path) -> None:
+    repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
+    try:
+        meals = [
+            repository.create_meal(_draft(i), idempotency_key=f"export-{i}")[0] for i in range(3)
+        ]
+        output = tmp_path / "private" / "meals.json"
+        result = ExportService(repository).export_meals(
+            "json", MealFilter(limit=2), output, overwrite=False
+        )
+        assert result.row_count == 2
+        assert result.output_path == output
+        assert result.content is None
+        payload = json.loads(output.read_text())
+        assert payload == [meal.to_dict() for meal in meals[:2]]
+        assert stat.S_IMODE(output.stat().st_mode) == 0o600
+        with pytest.raises(ValidationError, match="already exists"):
+            ExportService(repository).export_meals(
+                "json", MealFilter(limit=2), output, overwrite=False
+            )
+        overwritten = ExportService(repository).export_meals(
+            "json", MealFilter(limit=1), output, overwrite=True
+        )
+        assert overwritten.row_count == 1
+    finally:
+        repository.close()
+
+
+def test_inline_csv_has_fixed_columns_rfc4180_quoting_and_canonical_items(tmp_path) -> None:
+    repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
+    try:
+        meal, _ = repository.create_meal(_draft(0), idempotency_key="csv-0")
+        result = ExportService(repository).export_meals(
+            "csv", MealFilter(limit=10), None, overwrite=False
+        )
+        assert result.content is not None
+        assert result.content.endswith("\r\n")
+        rows = list(csv.DictReader(result.content.splitlines(keepends=True)))
+        assert tuple(rows[0]) == CSV_COLUMNS
+        assert rows[0]["raw_text"] == meal.raw_text
+        assert json.loads(rows[0]["items"]) == [item.to_dict() for item in meal.items]
+        assert rows[0]["estimated_total_protein_g"] == "10.0"
+    finally:
+        repository.close()
