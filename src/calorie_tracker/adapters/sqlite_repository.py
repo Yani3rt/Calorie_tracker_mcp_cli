@@ -8,6 +8,7 @@ from contextlib import suppress
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from pathlib import Path
+from time import monotonic, sleep
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -63,14 +64,28 @@ class SQLiteRepository:
                 "unicode_casefold", 1, cls._unicode_casefold, deterministic=True
             )
             connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA busy_timeout = 5000")
+            cls._enable_wal(connection)
             os.chmod(settings.db_path, 0o600)
             repository = cls(connection, settings)
             repository.initialize()
             return repository
         except sqlite3.Error as error:
             raise StorageError() from error
+
+    @staticmethod
+    def _enable_wal(connection: sqlite3.Connection) -> None:
+        deadline = monotonic() + 5
+        while True:
+            try:
+                connection.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as error:
+                if error.sqlite_errorcode not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                    raise
+                if monotonic() >= deadline:
+                    raise
+                sleep(0.01)
 
     @staticmethod
     def _prepare_database_path(db_path: Path) -> None:
@@ -109,17 +124,21 @@ class SQLiteRepository:
             if current_version == 0:
                 self.connection.execute("BEGIN IMMEDIATE")
                 try:
-                    for statement in self._initial_migration_statements():
-                        self.connection.execute(statement)
-                    self.connection.execute(
-                        "INSERT INTO schema_migrations "
-                        "(version, name, applied_at) VALUES (?, ?, ?)",
-                        (_INITIAL_MIGRATION_VERSION, _INITIAL_MIGRATION_NAME, self._now()),
-                    )
-                    self.connection.execute("PRAGMA user_version = 1")
+                    current_version = self.connection.execute("PRAGMA user_version").fetchone()[0]
+                    if current_version > _INITIAL_MIGRATION_VERSION:
+                        raise StorageError()
+                    if current_version == 0:
+                        for statement in self._initial_migration_statements():
+                            self.connection.execute(statement)
+                        self.connection.execute(
+                            "INSERT INTO schema_migrations "
+                            "(version, name, applied_at) VALUES (?, ?, ?)",
+                            (_INITIAL_MIGRATION_VERSION, _INITIAL_MIGRATION_NAME, self._now()),
+                        )
+                        self.connection.execute("PRAGMA user_version = 1")
                     self.connection.execute("COMMIT")
-                except sqlite3.Error:
-                    self.connection.execute("ROLLBACK")
+                except (StorageError, sqlite3.Error):
+                    self._rollback_if_needed()
                     raise
             self._ensure_profile()
         except StorageError:
@@ -323,24 +342,18 @@ class SQLiteRepository:
 
             staging_name = f".backup-{uuid4().hex}.tmp"
             staging_path = destination.parent / staging_name
-            staging_descriptor = self._reserve_private_file(
-                secured.descriptor, staging_name
-            )
+            staging_descriptor = self._reserve_private_file(secured.descriptor, staging_name)
             try:
                 staging_uri = f"{staging_path.as_uri()}?mode=rw&nofollow=1"
                 target = sqlite3.connect(staging_uri, uri=True)
                 try:
                     self.connection.backup(target)
-                    integrity_status = str(
-                        target.execute("PRAGMA integrity_check").fetchone()[0]
-                    )
+                    integrity_status = str(target.execute("PRAGMA integrity_check").fetchone()[0])
                 finally:
                     target.close()
                 if integrity_status != "ok":
                     raise StorageError()
-                self._verify_reserved_file(
-                    secured.descriptor, staging_name, staging_descriptor
-                )
+                self._verify_reserved_file(secured.descriptor, staging_name, staging_descriptor)
                 os.fsync(staging_descriptor)
                 self._place_backup(
                     secured.descriptor,
@@ -369,9 +382,7 @@ class SQLiteRepository:
     def _same_file(source: Path, parent_descriptor: int, leaf_name: str) -> bool:
         try:
             source_status = os.stat(source)
-            destination_status = os.stat(
-                leaf_name, dir_fd=parent_descriptor, follow_symlinks=False
-            )
+            destination_status = os.stat(leaf_name, dir_fd=parent_descriptor, follow_symlinks=False)
         except FileNotFoundError:
             return False
         return (
@@ -433,9 +444,7 @@ class SQLiteRepository:
                 except FileNotFoundError:
                     leaf_status = None
                 if leaf_status is not None and stat.S_ISLNK(leaf_status.st_mode):
-                    raise ValidationError(
-                        "Backup output path must not contain symbolic links."
-                    )
+                    raise ValidationError("Backup output path must not contain symbolic links.")
                 os.replace(
                     staging_name,
                     leaf_name,
@@ -490,9 +499,7 @@ class SQLiteRepository:
     def _protein_from_milligrams(value: int) -> Decimal:
         return Decimal(value) / Decimal(1000)
 
-    def create_meal(
-        self, draft: MealDraft, *, idempotency_key: str
-    ) -> tuple[Meal, bool]:
+    def create_meal(self, draft: MealDraft, *, idempotency_key: str) -> tuple[Meal, bool]:
         fingerprint = creation_fingerprint(draft, idempotency_key)
         key = idempotency_key.strip()
         try:
@@ -528,9 +535,7 @@ class SQLiteRepository:
                     key,
                     fingerprint,
                     meal_time.local_date.isoformat(),
-                    meal_time.local_time.isoformat()
-                    if meal_time.local_time is not None
-                    else None,
+                    meal_time.local_time.isoformat() if meal_time.local_time is not None else None,
                     meal_time.occurred_at_utc.isoformat()
                     if meal_time.occurred_at_utc is not None
                     else None,
@@ -654,8 +659,7 @@ class SQLiteRepository:
         page_parameters = list(parameters)
         if cursor_values is not None:
             page_clauses.append(
-                "(m.local_date, COALESCE(m.local_time, ''), m.created_at, m.id) "
-                "> (?, ?, ?, ?)"
+                "(m.local_date, COALESCE(m.local_time, ''), m.created_at, m.id) > (?, ?, ?, ?)"
             )
             page_parameters.extend(cursor_values)
         page_where = " AND ".join(page_clauses) if page_clauses else "1 = 1"
@@ -697,9 +701,7 @@ class SQLiteRepository:
         if meal.revision != expected_revision:
             raise RevisionConflict(expected_revision, meal.revision)
 
-    def update_meal(
-        self, meal_id: str, expected_revision: int, patch: MealPatch
-    ) -> Meal:
+    def update_meal(self, meal_id: str, expected_revision: int, patch: MealPatch) -> Meal:
         self._validate_expected_revision(expected_revision)
         try:
             self.connection.execute("BEGIN IMMEDIATE")
@@ -725,9 +727,7 @@ class SQLiteRepository:
                 """,
                 (
                     meal_time.local_date.isoformat(),
-                    meal_time.local_time.isoformat()
-                    if meal_time.local_time is not None
-                    else None,
+                    meal_time.local_time.isoformat() if meal_time.local_time is not None else None,
                     meal_time.occurred_at_utc.isoformat()
                     if meal_time.occurred_at_utc is not None
                     else None,
@@ -744,9 +744,7 @@ class SQLiteRepository:
                 ),
             )
             if patch.replaces_items:
-                self.connection.execute(
-                    "DELETE FROM meal_items WHERE meal_id = ?", (meal_id,)
-                )
+                self.connection.execute("DELETE FROM meal_items WHERE meal_id = ?", (meal_id,))
                 self._insert_items(meal_id, draft.items)
             updated = self._current_meal_for_mutation(meal_id)
             self._insert_revision(updated, RevisionAction.UPDATED, changed_at)
@@ -815,16 +813,12 @@ class SQLiteRepository:
             raise
 
     def _current_meal_for_mutation(self, meal_id: str) -> Meal:
-        row = self.connection.execute(
-            "SELECT * FROM meals WHERE id = ?", (meal_id,)
-        ).fetchone()
+        row = self.connection.execute("SELECT * FROM meals WHERE id = ?", (meal_id,)).fetchone()
         if row is None:
             raise NotFoundError("Meal", meal_id)
         return self._meal_from_row(row)
 
-    def _insert_items(
-        self, meal_id: str, items: tuple[MealItemDraft, ...]
-    ) -> None:
+    def _insert_items(self, meal_id: str, items: tuple[MealItemDraft, ...]) -> None:
         for position, item in enumerate(items):
             self.connection.execute(
                 """
@@ -846,9 +840,7 @@ class SQLiteRepository:
                 ),
             )
 
-    def _insert_revision(
-        self, meal: Meal, action: RevisionAction, changed_at: str
-    ) -> None:
+    def _insert_revision(self, meal: Meal, action: RevisionAction, changed_at: str) -> None:
         snapshot_json = json.dumps(
             meal.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False
         )

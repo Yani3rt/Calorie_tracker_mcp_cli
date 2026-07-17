@@ -99,9 +99,7 @@ def test_explicit_empty_items_replaces_the_complete_item_list(tmp_path: Path) ->
 def test_delete_restore_visibility_validation_and_daily_totals(tmp_path: Path) -> None:
     service, _ = _service(tmp_path)
     original = service.log_meal("lifecycle", _draft()).meal
-    updated = service.update_meal(
-        original.id, 1, MealPatch(raw_text="Updated rice bowl")
-    )
+    updated = service.update_meal(original.id, 1, MealPatch(raw_text="Updated rice bowl"))
 
     deleted = service.delete_meal(original.id, updated.revision)
 
@@ -174,6 +172,4 @@ def test_mutation_state_and_expected_revision_are_validated(tmp_path: Path) -> N
         service.restore_meal(meal.id, meal.revision)
     deleted = service.delete_meal(meal.id, meal.revision)
     with pytest.raises(ValidationError, match="Deleted meals"):
-        service.update_meal(
-            meal.id, deleted.revision, MealPatch(notes="invalid")
-        )
+        service.update_meal(meal.id, deleted.revision, MealPatch(notes="invalid"))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from collections.abc import Callable
 from datetime import date as Date
 from datetime import time as Time
@@ -144,7 +145,7 @@ def _validation_failure(error: PydanticValidationError) -> Envelope:
     )
 
 
-def _execute(operation: Operation) -> Envelope:
+def _execute(operation: Operation, *, sensitive_values: tuple[str, ...] = ()) -> Envelope:
     try:
         services = _create_services()
         try:
@@ -156,8 +157,35 @@ def _execute(operation: Operation) -> Envelope:
     except CalorieTrackerError as error:
         return failure(error)
     except Exception:
-        logger.exception("Unexpected MCP tool failure")
+        diagnostic = traceback.format_exc()
+        for value in sensitive_values:
+            if value:
+                diagnostic = diagnostic.replace(value, "[REDACTED]")
+        logger.error("Unexpected MCP tool failure\n%s", diagnostic.rstrip())
         return failure(StorageError())
+
+
+def _meal_input_secrets(
+    *,
+    raw_text: str | None,
+    meal_label: str | None,
+    notes: str | None,
+    items: tuple[MealItemRequest, ...],
+) -> tuple[str, ...]:
+    values = [raw_text, meal_label, notes]
+    for item in items:
+        values.extend((item.name, item.quantity, item.notes))
+    return tuple(value for value in values if value)
+
+
+def _patch_input_secrets(patch: MealPatchRequest) -> tuple[str, ...]:
+    items = patch.items or ()
+    return _meal_input_secrets(
+        raw_text=patch.raw_text,
+        meal_label=patch.meal_label,
+        notes=patch.notes,
+        items=items,
+    )
 
 
 def _revision_dict(record: RevisionRecord) -> dict[str, object]:
@@ -252,7 +280,15 @@ def log_meal(
             result.warnings,
         )
 
-    return _execute(operation)
+    return _execute(
+        operation,
+        sensitive_values=_meal_input_secrets(
+            raw_text=raw_text,
+            meal_label=meal_label,
+            notes=notes,
+            items=items,
+        ),
+    )
 
 
 @_tool(
@@ -327,7 +363,8 @@ def update_meal(
                     meal_id, expected_revision, patch.to_domain()
                 ).to_dict()
             }
-        )
+        ),
+        sensitive_values=_patch_input_secrets(patch),
     )
 
 

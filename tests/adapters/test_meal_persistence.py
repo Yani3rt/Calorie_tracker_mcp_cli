@@ -51,9 +51,7 @@ def test_protein_is_persisted_as_integer_milligrams_and_mapped_back(tmp_path: Pa
 
 
 @pytest.mark.parametrize("operation", ["get", "list"])
-def test_child_item_read_failures_are_sanitized(
-    tmp_path: Path, operation: str
-) -> None:
+def test_child_item_read_failures_are_sanitized(tmp_path: Path, operation: str) -> None:
     repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
     draft = MealDraft(
         local_date=date(2026, 7, 17),

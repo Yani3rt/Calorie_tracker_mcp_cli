@@ -59,9 +59,7 @@ def test_changed_nutrition_changes_fingerprint_and_blank_key_is_rejected() -> No
         meal_type=MealType.LUNCH,
         meal_label="Post-workout lunch",
         items=(
-            MealItemDraft(
-                "Chicken breast", "200 g", 330, Decimal("62.0"), Confidence.HIGH, None
-            ),
+            MealItemDraft("Chicken breast", "200 g", 330, Decimal("62.0"), Confidence.HIGH, None),
         ),
         estimated_total_calories=381,
         estimated_total_protein_g=Decimal("64.0"),

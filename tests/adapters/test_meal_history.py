@@ -77,12 +77,18 @@ def test_failed_revision_snapshot_rolls_back_current_meal_and_items(tmp_path: Pa
     assert raised.value.message == "Storage operation failed."
     assert raised.value.details == {}
     assert persisted == original
-    assert repository.connection.execute(
-        "SELECT COUNT(*) FROM meal_revisions WHERE meal_id = ?", (original.id,)
-    ).fetchone()[0] == 1
-    assert repository.connection.execute(
-        "SELECT request_fingerprint FROM meals WHERE id = ?", (original.id,)
-    ).fetchone()[0] == original_fingerprint
+    assert (
+        repository.connection.execute(
+            "SELECT COUNT(*) FROM meal_revisions WHERE meal_id = ?", (original.id,)
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        repository.connection.execute(
+            "SELECT request_fingerprint FROM meals WHERE id = ?", (original.id,)
+        ).fetchone()[0]
+        == original_fingerprint
+    )
 
 
 def test_history_validates_options_and_missing_meals(tmp_path: Path) -> None:

@@ -21,18 +21,36 @@ def test_profile_uses_initial_timezone_and_timezone_changes_preserve_meal_snapsh
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                "meal-1", "key-1", "fingerprint", "2026-07-17", None, None,
-                "America/New_York", "lunch", None, 1, 0, "medium", "test meal", None, 1,
-                "2026-07-17T12:00:00+00:00", "2026-07-17T12:00:00+00:00", None,
+                "meal-1",
+                "key-1",
+                "fingerprint",
+                "2026-07-17",
+                None,
+                None,
+                "America/New_York",
+                "lunch",
+                None,
+                1,
+                0,
+                "medium",
+                "test meal",
+                None,
+                1,
+                "2026-07-17T12:00:00+00:00",
+                "2026-07-17T12:00:00+00:00",
+                None,
             ),
         )
 
         repository.set_timezone("Europe/London")
 
         assert repository.profile().timezone == "Europe/London"
-        assert repository.connection.execute(
-            "SELECT timezone FROM meals WHERE id = 'meal-1'"
-        ).fetchone()[0] == "America/New_York"
+        assert (
+            repository.connection.execute(
+                "SELECT timezone FROM meals WHERE id = 'meal-1'"
+            ).fetchone()[0]
+            == "America/New_York"
+        )
     finally:
         repository.close()
 

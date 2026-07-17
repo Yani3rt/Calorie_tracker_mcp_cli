@@ -386,15 +386,11 @@ class MealPatch:
             items=merged_items,
             estimated_total_calories=cast(
                 int,
-                self._value(
-                    self.estimated_total_calories, meal.estimated_total_calories
-                ),
+                self._value(self.estimated_total_calories, meal.estimated_total_calories),
             ),
             estimated_total_protein_g=cast(
                 Decimal,
-                self._value(
-                    self.estimated_total_protein_g, meal.estimated_total_protein_g
-                ),
+                self._value(self.estimated_total_protein_g, meal.estimated_total_protein_g),
             ),
             confidence=cast(Confidence, self._value(self.confidence, meal.confidence)),
             raw_text=cast(str, self._value(self.raw_text, meal.raw_text)),

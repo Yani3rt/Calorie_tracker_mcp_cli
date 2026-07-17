@@ -18,9 +18,7 @@ class NutritionTotals:
     def to_dict(self) -> dict[str, object]:
         return {
             "estimated_total_calories": self.estimated_total_calories,
-            "estimated_total_protein_g": decimal_to_json_number(
-                self.estimated_total_protein_g
-            ),
+            "estimated_total_protein_g": decimal_to_json_number(self.estimated_total_protein_g),
         }
 
 
@@ -43,9 +41,7 @@ class MealService:
             draft.local_time,
             self._repository.profile().timezone,
         )
-        meal, replayed = self._repository.create_meal(
-            draft, idempotency_key=idempotency_key
-        )
+        meal, replayed = self._repository.create_meal(draft, idempotency_key=idempotency_key)
         audit = item_audit(meal)
         warnings = time_result.warnings + audit.warnings
         if replayed:
@@ -64,9 +60,7 @@ class MealService:
     def list_meals(self, filters: MealFilter) -> Page[Meal]:
         return self._repository.list_meals(filters)
 
-    def update_meal(
-        self, meal_id: str, expected_revision: int, patch: MealPatch
-    ) -> Meal:
+    def update_meal(self, meal_id: str, expected_revision: int, patch: MealPatch) -> Meal:
         return self._repository.update_meal(meal_id, expected_revision, patch)
 
     def delete_meal(self, meal_id: str, expected_revision: int) -> Meal:
@@ -78,9 +72,7 @@ class MealService:
     def get_history(
         self, meal_id: str, *, include_snapshots: bool = False
     ) -> tuple[RevisionRecord, ...]:
-        return self._repository.get_history(
-            meal_id, include_snapshots=include_snapshots
-        )
+        return self._repository.get_history(meal_id, include_snapshots=include_snapshots)
 
     def _daily_totals(self, local_date: date) -> NutritionTotals:
         calories = 0
@@ -96,9 +88,7 @@ class MealService:
                 )
             )
             calories += sum(meal.estimated_total_calories for meal in page.items)
-            protein += sum(
-                (meal.estimated_total_protein_g for meal in page.items), Decimal("0.0")
-            )
+            protein += sum((meal.estimated_total_protein_g for meal in page.items), Decimal("0.0"))
             if page.next_cursor is None:
                 break
             cursor = page.next_cursor

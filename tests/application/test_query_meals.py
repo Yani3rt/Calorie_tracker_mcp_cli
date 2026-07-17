@@ -143,12 +143,8 @@ def test_cursor_pages_are_chronological_opaque_and_have_no_duplicates(tmp_path: 
     assert first.next_cursor is not None
     assert ids[0] not in first.next_cursor
 
-    second = service.list_meals(
-        MealFilter(include_deleted=True, limit=1, cursor=first.next_cursor)
-    )
-    third = service.list_meals(
-        MealFilter(include_deleted=True, limit=1, cursor=second.next_cursor)
-    )
+    second = service.list_meals(MealFilter(include_deleted=True, limit=1, cursor=first.next_cursor))
+    third = service.list_meals(MealFilter(include_deleted=True, limit=1, cursor=second.next_cursor))
 
     assert [first.items[0].id, second.items[0].id, third.items[0].id] == list(ids)
     assert third.next_cursor is None
