@@ -1,12 +1,31 @@
+import base64
+import binascii
+import json
 import os
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
+from decimal import Decimal
 from pathlib import Path
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from calorie_tracker.config import Settings
-from calorie_tracker.domain.errors import StorageError, ValidationError
-from calorie_tracker.ports.repository import Profile
+from calorie_tracker.domain.errors import (
+    IdempotencyConflict,
+    NotFoundError,
+    StorageError,
+    ValidationError,
+)
+from calorie_tracker.domain.fingerprint import creation_fingerprint
+from calorie_tracker.domain.models import (
+    Confidence,
+    Meal,
+    MealDraft,
+    MealItem,
+    MealType,
+)
+from calorie_tracker.domain.time import normalize_meal_time
+from calorie_tracker.ports.repository import MealFilter, Page, Profile
 
 _INITIAL_MIGRATION_VERSION = 1
 _INITIAL_MIGRATION_NAME = "001_initial"
@@ -118,6 +137,288 @@ class SQLiteRepository:
         except sqlite3.Error as error:
             raise StorageError() from error
         return self.profile()
+
+    @staticmethod
+    def _protein_to_milligrams(value: Decimal) -> int:
+        return int(value * 1000)
+
+    @staticmethod
+    def _protein_from_milligrams(value: int) -> Decimal:
+        return Decimal(value) / Decimal(1000)
+
+    def create_meal(
+        self, draft: MealDraft, *, idempotency_key: str
+    ) -> tuple[Meal, bool]:
+        fingerprint = creation_fingerprint(draft, idempotency_key)
+        key = idempotency_key.strip()
+        try:
+            self.connection.execute("BEGIN IMMEDIATE")
+            existing = self.connection.execute(
+                "SELECT * FROM meals WHERE idempotency_key = ?", (key,)
+            ).fetchone()
+            if existing is not None:
+                if str(existing["request_fingerprint"]) != fingerprint:
+                    raise IdempotencyConflict(key)
+                meal = self._meal_from_row(existing)
+                self.connection.execute("COMMIT")
+                return meal, True
+
+            meal_time = normalize_meal_time(
+                draft.local_date,
+                draft.local_time,
+                self.profile().timezone,
+            ).value
+            meal_id = str(uuid4())
+            changed_at = self._now()
+            self.connection.execute(
+                """
+                INSERT INTO meals (
+                    id, idempotency_key, request_fingerprint, local_date, local_time,
+                    occurred_at_utc, timezone, meal_type, meal_label,
+                    estimated_total_calories, estimated_total_protein_mg, confidence,
+                    raw_text, notes, revision, created_at, updated_at, deleted_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)
+                """,
+                (
+                    meal_id,
+                    key,
+                    fingerprint,
+                    meal_time.local_date.isoformat(),
+                    meal_time.local_time.isoformat()
+                    if meal_time.local_time is not None
+                    else None,
+                    meal_time.occurred_at_utc.isoformat()
+                    if meal_time.occurred_at_utc is not None
+                    else None,
+                    meal_time.timezone,
+                    draft.meal_type.value,
+                    draft.meal_label,
+                    draft.estimated_total_calories,
+                    self._protein_to_milligrams(draft.estimated_total_protein_g),
+                    draft.confidence.value,
+                    draft.raw_text,
+                    draft.notes,
+                    changed_at,
+                    changed_at,
+                ),
+            )
+            for position, item in enumerate(draft.items):
+                self.connection.execute(
+                    """
+                    INSERT INTO meal_items (
+                        id, meal_id, position, name, quantity, estimated_calories,
+                        estimated_protein_mg, confidence, notes
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid4()),
+                        meal_id,
+                        position,
+                        item.name,
+                        item.quantity,
+                        item.estimated_calories,
+                        self._protein_to_milligrams(item.estimated_protein_g),
+                        item.confidence.value,
+                        item.notes,
+                    ),
+                )
+            inserted = self.connection.execute(
+                "SELECT * FROM meals WHERE id = ?", (meal_id,)
+            ).fetchone()
+            if inserted is None:
+                raise sqlite3.IntegrityError("inserted meal could not be loaded")
+            meal = self._meal_from_row(inserted)
+            snapshot_json = json.dumps(
+                meal.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            )
+            self.connection.execute(
+                """
+                INSERT INTO meal_revisions
+                    (meal_id, revision, action, snapshot_json, changed_at)
+                VALUES (?, 1, 'created', ?, ?)
+                """,
+                (meal_id, snapshot_json, changed_at),
+            )
+            self.connection.execute("COMMIT")
+            return meal, False
+        except IdempotencyConflict:
+            self._rollback_if_needed()
+            raise
+        except sqlite3.Error as error:
+            self._rollback_if_needed()
+            raise StorageError() from error
+        except Exception:
+            self._rollback_if_needed()
+            raise
+
+    def _rollback_if_needed(self) -> None:
+        if self.connection.in_transaction:
+            self.connection.execute("ROLLBACK")
+
+    def get_meal(self, meal_id: str, *, include_deleted: bool = False) -> Meal:
+        sql = "SELECT * FROM meals WHERE id = ?"
+        if not include_deleted:
+            sql += " AND deleted_at IS NULL"
+        try:
+            row = self.connection.execute(sql, (meal_id,)).fetchone()
+        except sqlite3.Error as error:
+            raise StorageError() from error
+        if row is None:
+            raise NotFoundError("Meal", meal_id)
+        return self._meal_from_row(row)
+
+    def list_meals(self, filters: MealFilter) -> Page[Meal]:
+        clauses: list[str] = []
+        parameters: list[object] = []
+        if not filters.include_deleted:
+            clauses.append("m.deleted_at IS NULL")
+        if filters.start_date is not None:
+            clauses.append("m.local_date >= ?")
+            parameters.append(filters.start_date.isoformat())
+        if filters.end_date is not None:
+            clauses.append("m.local_date <= ?")
+            parameters.append(filters.end_date.isoformat())
+        if filters.meal_type is not None:
+            clauses.append("m.meal_type = ?")
+            parameters.append(filters.meal_type.value)
+        if filters.confidence is not None:
+            clauses.append("m.confidence = ?")
+            parameters.append(filters.confidence.value)
+        if filters.search is not None:
+            clauses.append(
+                """(
+                    instr(lower(m.raw_text), lower(?)) > 0
+                    OR instr(lower(COALESCE(m.meal_label, '')), lower(?)) > 0
+                    OR EXISTS (
+                        SELECT 1 FROM meal_items search_items
+                        WHERE search_items.meal_id = m.id
+                          AND instr(lower(search_items.name), lower(?)) > 0
+                    )
+                )"""
+            )
+            parameters.extend((filters.search, filters.search, filters.search))
+
+        base_where = " AND ".join(clauses) if clauses else "1 = 1"
+        cursor_values = self._decode_cursor(filters.cursor) if filters.cursor else None
+        page_clauses = list(clauses)
+        page_parameters = list(parameters)
+        if cursor_values is not None:
+            page_clauses.append(
+                "(m.local_date, COALESCE(m.local_time, ''), m.created_at, m.id) "
+                "> (?, ?, ?, ?)"
+            )
+            page_parameters.extend(cursor_values)
+        page_where = " AND ".join(page_clauses) if page_clauses else "1 = 1"
+
+        try:
+            total = int(
+                self.connection.execute(
+                    f"SELECT COUNT(*) FROM meals m WHERE {base_where}",  # noqa: S608
+                    parameters,
+                ).fetchone()[0]
+            )
+            rows = self.connection.execute(
+                f"""
+                SELECT m.* FROM meals m
+                WHERE {page_where}
+                ORDER BY m.local_date, COALESCE(m.local_time, ''), m.created_at, m.id
+                LIMIT ?
+                """,  # noqa: S608
+                (*page_parameters, filters.limit + 1),
+            ).fetchall()
+        except sqlite3.Error as error:
+            raise StorageError() from error
+
+        has_more = len(rows) > filters.limit
+        visible_rows = rows[: filters.limit]
+        meals = tuple(self._meal_from_row(row) for row in visible_rows)
+        next_cursor = None
+        if has_more and visible_rows:
+            next_cursor = self._encode_cursor(visible_rows[-1])
+        return Page(meals, total, filters.limit, next_cursor)
+
+    @staticmethod
+    def _encode_cursor(row: sqlite3.Row) -> str:
+        payload = [
+            str(row["local_date"]),
+            str(row["local_time"] or ""),
+            str(row["created_at"]),
+            str(row["id"]),
+        ]
+        encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+        return base64.urlsafe_b64encode(encoded).decode().rstrip("=")
+
+    @staticmethod
+    def _decode_cursor(cursor: str) -> tuple[str, str, str, str]:
+        try:
+            padded = cursor + "=" * (-len(cursor) % 4)
+            decoded = base64.b64decode(padded, altchars=b"-_", validate=True)
+            payload = json.loads(decoded)
+            if (
+                not isinstance(payload, list)
+                or len(payload) != 4
+                or not all(isinstance(value, str) for value in payload)
+            ):
+                raise ValueError
+            date.fromisoformat(payload[0])
+            if payload[1]:
+                time.fromisoformat(payload[1])
+            created_at = datetime.fromisoformat(payload[2])
+            if created_at.tzinfo is None or created_at.utcoffset() != UTC.utcoffset(created_at):
+                raise ValueError
+            UUID(payload[3])
+        except (ValueError, TypeError, json.JSONDecodeError, binascii.Error):
+            raise ValidationError("Meal list cursor is invalid.") from None
+        return payload[0], payload[1], payload[2], payload[3]
+
+    def _meal_from_row(self, row: sqlite3.Row) -> Meal:
+        item_rows = self.connection.execute(
+            "SELECT * FROM meal_items WHERE meal_id = ? ORDER BY position", (row["id"],)
+        ).fetchall()
+        items = tuple(
+            MealItem(
+                id=str(item["id"]),
+                meal_id=str(item["meal_id"]),
+                position=int(item["position"]),
+                name=str(item["name"]),
+                quantity=str(item["quantity"]),
+                estimated_calories=int(item["estimated_calories"]),
+                estimated_protein_g=self._protein_from_milligrams(
+                    int(item["estimated_protein_mg"])
+                ),
+                confidence=Confidence(str(item["confidence"])),
+                notes=str(item["notes"]) if item["notes"] is not None else None,
+            )
+            for item in item_rows
+        )
+        return Meal(
+            id=str(row["id"]),
+            idempotency_key=str(row["idempotency_key"]),
+            local_date=date.fromisoformat(str(row["local_date"])),
+            local_time=time.fromisoformat(str(row["local_time"]))
+            if row["local_time"] is not None
+            else None,
+            occurred_at_utc=datetime.fromisoformat(str(row["occurred_at_utc"]))
+            if row["occurred_at_utc"] is not None
+            else None,
+            timezone=str(row["timezone"]),
+            meal_type=MealType(str(row["meal_type"])),
+            meal_label=str(row["meal_label"]) if row["meal_label"] is not None else None,
+            items=items,
+            estimated_total_calories=int(row["estimated_total_calories"]),
+            estimated_total_protein_g=self._protein_from_milligrams(
+                int(row["estimated_total_protein_mg"])
+            ),
+            confidence=Confidence(str(row["confidence"])),
+            raw_text=str(row["raw_text"]),
+            notes=str(row["notes"]) if row["notes"] is not None else None,
+            revision=int(row["revision"]),
+            created_at=datetime.fromisoformat(str(row["created_at"])),
+            updated_at=datetime.fromisoformat(str(row["updated_at"])),
+            deleted_at=datetime.fromisoformat(str(row["deleted_at"]))
+            if row["deleted_at"] is not None
+            else None,
+        )
 
     def close(self) -> None:
         self.connection.close()
