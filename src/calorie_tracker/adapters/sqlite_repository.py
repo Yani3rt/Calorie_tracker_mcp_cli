@@ -13,6 +13,7 @@ from calorie_tracker.config import Settings
 from calorie_tracker.domain.errors import (
     IdempotencyConflict,
     NotFoundError,
+    RevisionConflict,
     StorageError,
     ValidationError,
 )
@@ -22,10 +23,18 @@ from calorie_tracker.domain.models import (
     Meal,
     MealDraft,
     MealItem,
+    MealItemDraft,
+    MealPatch,
     MealType,
+    RevisionAction,
 )
 from calorie_tracker.domain.time import normalize_meal_time
-from calorie_tracker.ports.repository import MealFilter, Page, Profile
+from calorie_tracker.ports.repository import (
+    MealFilter,
+    Page,
+    Profile,
+    RevisionRecord,
+)
 
 _INITIAL_MIGRATION_VERSION = 1
 _INITIAL_MIGRATION_NAME = "001_initial"
@@ -349,6 +358,223 @@ class SQLiteRepository:
         if has_more and visible_rows:
             next_cursor = self._encode_cursor(visible_rows[-1])
         return Page(meals, total, filters.limit, next_cursor)
+
+    @staticmethod
+    def _validate_expected_revision(expected_revision: int) -> None:
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise ValidationError("Expected revision must be a positive integer.")
+
+    @staticmethod
+    def _check_revision(meal: Meal, expected_revision: int) -> None:
+        if meal.revision != expected_revision:
+            raise RevisionConflict(expected_revision, meal.revision)
+
+    def update_meal(
+        self, meal_id: str, expected_revision: int, patch: MealPatch
+    ) -> Meal:
+        self._validate_expected_revision(expected_revision)
+        try:
+            self.connection.execute("BEGIN IMMEDIATE")
+            current = self._current_meal_for_mutation(meal_id)
+            self._check_revision(current, expected_revision)
+            if current.deleted_at is not None:
+                raise ValidationError("Deleted meals cannot be updated.")
+
+            draft = patch.merge(current)
+            meal_time = normalize_meal_time(
+                draft.local_date, draft.local_time, current.timezone
+            ).value
+            changed_at = self._now()
+            revision = current.revision + 1
+            self.connection.execute(
+                """
+                UPDATE meals SET
+                    local_date = ?, local_time = ?, occurred_at_utc = ?,
+                    meal_type = ?, meal_label = ?, estimated_total_calories = ?,
+                    estimated_total_protein_mg = ?, confidence = ?, raw_text = ?,
+                    notes = ?, revision = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    meal_time.local_date.isoformat(),
+                    meal_time.local_time.isoformat()
+                    if meal_time.local_time is not None
+                    else None,
+                    meal_time.occurred_at_utc.isoformat()
+                    if meal_time.occurred_at_utc is not None
+                    else None,
+                    draft.meal_type.value,
+                    draft.meal_label,
+                    draft.estimated_total_calories,
+                    self._protein_to_milligrams(draft.estimated_total_protein_g),
+                    draft.confidence.value,
+                    draft.raw_text,
+                    draft.notes,
+                    revision,
+                    changed_at,
+                    meal_id,
+                ),
+            )
+            if patch.replaces_items:
+                self.connection.execute(
+                    "DELETE FROM meal_items WHERE meal_id = ?", (meal_id,)
+                )
+                self._insert_items(meal_id, draft.items)
+            updated = self._current_meal_for_mutation(meal_id)
+            self._insert_revision(updated, RevisionAction.UPDATED, changed_at)
+            self.connection.execute("COMMIT")
+            return updated
+        except sqlite3.Error as error:
+            self._rollback_if_needed()
+            raise StorageError() from error
+        except Exception:
+            self._rollback_if_needed()
+            raise
+
+    def delete_meal(self, meal_id: str, expected_revision: int) -> Meal:
+        return self._set_deleted_state(
+            meal_id,
+            expected_revision,
+            deleted=True,
+            action=RevisionAction.DELETED,
+        )
+
+    def restore_meal(self, meal_id: str, expected_revision: int) -> Meal:
+        return self._set_deleted_state(
+            meal_id,
+            expected_revision,
+            deleted=False,
+            action=RevisionAction.RESTORED,
+        )
+
+    def _set_deleted_state(
+        self,
+        meal_id: str,
+        expected_revision: int,
+        *,
+        deleted: bool,
+        action: RevisionAction,
+    ) -> Meal:
+        self._validate_expected_revision(expected_revision)
+        try:
+            self.connection.execute("BEGIN IMMEDIATE")
+            current = self._current_meal_for_mutation(meal_id)
+            self._check_revision(current, expected_revision)
+            if deleted and current.deleted_at is not None:
+                raise ValidationError("Meal is already deleted.")
+            if not deleted and current.deleted_at is None:
+                raise ValidationError("Meal is not deleted.")
+
+            changed_at = self._now()
+            deleted_at = changed_at if deleted else None
+            self.connection.execute(
+                """
+                UPDATE meals
+                SET deleted_at = ?, revision = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (deleted_at, current.revision + 1, changed_at, meal_id),
+            )
+            updated = self._current_meal_for_mutation(meal_id)
+            self._insert_revision(updated, action, changed_at)
+            self.connection.execute("COMMIT")
+            return updated
+        except sqlite3.Error as error:
+            self._rollback_if_needed()
+            raise StorageError() from error
+        except Exception:
+            self._rollback_if_needed()
+            raise
+
+    def _current_meal_for_mutation(self, meal_id: str) -> Meal:
+        row = self.connection.execute(
+            "SELECT * FROM meals WHERE id = ?", (meal_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("Meal", meal_id)
+        return self._meal_from_row(row)
+
+    def _insert_items(
+        self, meal_id: str, items: tuple[MealItemDraft, ...]
+    ) -> None:
+        for position, item in enumerate(items):
+            self.connection.execute(
+                """
+                INSERT INTO meal_items (
+                    id, meal_id, position, name, quantity, estimated_calories,
+                    estimated_protein_mg, confidence, notes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid4()),
+                    meal_id,
+                    position,
+                    item.name,
+                    item.quantity,
+                    item.estimated_calories,
+                    self._protein_to_milligrams(item.estimated_protein_g),
+                    item.confidence.value,
+                    item.notes,
+                ),
+            )
+
+    def _insert_revision(
+        self, meal: Meal, action: RevisionAction, changed_at: str
+    ) -> None:
+        snapshot_json = json.dumps(
+            meal.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        self.connection.execute(
+            """
+            INSERT INTO meal_revisions
+                (meal_id, revision, action, snapshot_json, changed_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (meal.id, meal.revision, action.value, snapshot_json, changed_at),
+        )
+
+    def get_history(
+        self, meal_id: str, *, include_snapshots: bool = False
+    ) -> tuple[RevisionRecord, ...]:
+        if not isinstance(include_snapshots, bool):
+            raise ValidationError("include_snapshots must be a boolean.")
+        try:
+            meal_exists = self.connection.execute(
+                "SELECT 1 FROM meals WHERE id = ?", (meal_id,)
+            ).fetchone()
+            if meal_exists is None:
+                raise NotFoundError("Meal", meal_id)
+            rows = self.connection.execute(
+                """
+                SELECT meal_id, revision, action, snapshot_json, changed_at
+                FROM meal_revisions
+                WHERE meal_id = ?
+                ORDER BY revision
+                """,
+                (meal_id,),
+            ).fetchall()
+            records: list[RevisionRecord] = []
+            for row in rows:
+                snapshot: dict[str, object] | None = None
+                if include_snapshots:
+                    parsed = json.loads(str(row["snapshot_json"]))
+                    if not isinstance(parsed, dict):
+                        raise ValueError("revision snapshot must be an object")
+                    snapshot = parsed
+                records.append(
+                    RevisionRecord(
+                        meal_id=str(row["meal_id"]),
+                        revision=int(row["revision"]),
+                        action=RevisionAction(str(row["action"])),
+                        changed_at=datetime.fromisoformat(str(row["changed_at"])),
+                        snapshot=snapshot,
+                    )
+                )
+            return tuple(records)
+        except NotFoundError:
+            raise
+        except (sqlite3.Error, json.JSONDecodeError, TypeError, ValueError) as error:
+            raise StorageError() from error
 
     @staticmethod
     def _encode_cursor(row: sqlite3.Row) -> str:

@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import StrEnum
+from typing import cast
 
 from calorie_tracker.domain.errors import ValidationError
 
@@ -321,6 +322,88 @@ class Meal:
             "updated_at": _datetime_to_dict(self.updated_at),
             "deleted_at": _datetime_to_dict(self.deleted_at),
         }
+
+
+class _Unset:
+    """Private marker used to distinguish omitted patch fields from null values."""
+
+    __slots__ = ()
+
+
+_UNSET = _Unset()
+
+
+@dataclass(frozen=True, slots=True)
+class MealPatch:
+    local_date: date | _Unset = _UNSET
+    local_time: time | None | _Unset = _UNSET
+    meal_type: MealType | _Unset = _UNSET
+    meal_label: str | None | _Unset = _UNSET
+    items: tuple[MealItemDraft, ...] | list[MealItemDraft] | _Unset = _UNSET
+    estimated_total_calories: int | _Unset = _UNSET
+    estimated_total_protein_g: Decimal | _Unset = _UNSET
+    confidence: Confidence | _Unset = _UNSET
+    raw_text: str | _Unset = _UNSET
+    notes: str | None | _Unset = _UNSET
+
+    def __post_init__(self) -> None:
+        if isinstance(self.items, _Unset):
+            return
+        if not isinstance(self.items, tuple | list) or not all(
+            isinstance(item, MealItemDraft) for item in self.items
+        ):
+            raise ValidationError("Meal items are invalid.")
+        object.__setattr__(self, "items", tuple(self.items))
+
+    @property
+    def replaces_items(self) -> bool:
+        return not isinstance(self.items, _Unset)
+
+    def merge(self, meal: Meal) -> MealDraft:
+        local_date = self._value(self.local_date, meal.local_date)
+        if local_date is None:
+            raise ValidationError("Local date cannot be null when updating a meal.")
+        items = self.items
+        if isinstance(items, _Unset):
+            merged_items = tuple(
+                MealItemDraft(
+                    name=item.name,
+                    quantity=item.quantity,
+                    estimated_calories=item.estimated_calories,
+                    estimated_protein_g=item.estimated_protein_g,
+                    confidence=item.confidence,
+                    notes=item.notes,
+                )
+                for item in meal.items
+            )
+        else:
+            merged_items = tuple(items)
+        return MealDraft(
+            local_date=cast(date, local_date),
+            local_time=cast(time | None, self._value(self.local_time, meal.local_time)),
+            meal_type=cast(MealType, self._value(self.meal_type, meal.meal_type)),
+            meal_label=cast(str | None, self._value(self.meal_label, meal.meal_label)),
+            items=merged_items,
+            estimated_total_calories=cast(
+                int,
+                self._value(
+                    self.estimated_total_calories, meal.estimated_total_calories
+                ),
+            ),
+            estimated_total_protein_g=cast(
+                Decimal,
+                self._value(
+                    self.estimated_total_protein_g, meal.estimated_total_protein_g
+                ),
+            ),
+            confidence=cast(Confidence, self._value(self.confidence, meal.confidence)),
+            raw_text=cast(str, self._value(self.raw_text, meal.raw_text)),
+            notes=cast(str | None, self._value(self.notes, meal.notes)),
+        )
+
+    @staticmethod
+    def _value(value: object, current: object) -> object:
+        return current if isinstance(value, _Unset) else value
 
 
 @dataclass(frozen=True, slots=True)

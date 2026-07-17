@@ -7,6 +7,7 @@ from calorie_tracker.domain.models import (
     Confidence,
     Meal,
     MealDraft,
+    MealPatch,
     MealType,
     RevisionAction,
 )
@@ -62,8 +63,8 @@ class RevisionRecord:
     meal_id: str
     revision: int
     action: RevisionAction
-    snapshot_json: str
     changed_at: datetime
+    snapshot: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,3 +84,15 @@ class Repository(Protocol):
     def get_meal(self, meal_id: str, *, include_deleted: bool = False) -> Meal: ...
 
     def list_meals(self, filters: MealFilter) -> Page[Meal]: ...
+
+    def update_meal(
+        self, meal_id: str, expected_revision: int, patch: MealPatch
+    ) -> Meal: ...
+
+    def delete_meal(self, meal_id: str, expected_revision: int) -> Meal: ...
+
+    def restore_meal(self, meal_id: str, expected_revision: int) -> Meal: ...
+
+    def get_history(
+        self, meal_id: str, *, include_snapshots: bool = False
+    ) -> tuple[RevisionRecord, ...]: ...

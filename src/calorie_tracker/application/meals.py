@@ -3,9 +3,9 @@ from datetime import date
 from decimal import Decimal
 
 from calorie_tracker.domain.calculations import ItemAudit, item_audit
-from calorie_tracker.domain.models import Meal, MealDraft, decimal_to_json_number
+from calorie_tracker.domain.models import Meal, MealDraft, MealPatch, decimal_to_json_number
 from calorie_tracker.domain.time import normalize_meal_time
-from calorie_tracker.ports.repository import MealFilter, Page, Repository
+from calorie_tracker.ports.repository import MealFilter, Page, Repository, RevisionRecord
 
 _IDEMPOTENT_REPLAY_WARNING = "Idempotent replay returned the existing meal."
 
@@ -63,6 +63,24 @@ class MealService:
 
     def list_meals(self, filters: MealFilter) -> Page[Meal]:
         return self._repository.list_meals(filters)
+
+    def update_meal(
+        self, meal_id: str, expected_revision: int, patch: MealPatch
+    ) -> Meal:
+        return self._repository.update_meal(meal_id, expected_revision, patch)
+
+    def delete_meal(self, meal_id: str, expected_revision: int) -> Meal:
+        return self._repository.delete_meal(meal_id, expected_revision)
+
+    def restore_meal(self, meal_id: str, expected_revision: int) -> Meal:
+        return self._repository.restore_meal(meal_id, expected_revision)
+
+    def get_history(
+        self, meal_id: str, *, include_snapshots: bool = False
+    ) -> tuple[RevisionRecord, ...]:
+        return self._repository.get_history(
+            meal_id, include_snapshots=include_snapshots
+        )
 
     def _daily_totals(self, local_date: date) -> NutritionTotals:
         calories = 0
