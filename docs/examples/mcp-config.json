@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "calorie-tracker-alex": {
+      "command": "/home/alex/.local/share/calorie-tracker/venv/bin/calorie-tracker-mcp",
+      "env": {
+        "CALORIE_TRACKER_DB": "/home/alex/.local/share/calorie-tracker/profiles/alex/calories.db",
+        "CALORIE_TRACKER_TIMEZONE": "America/New_York"
+      }
+    },
+    "calorie-tracker-sam": {
+      "command": "/home/alex/.local/share/calorie-tracker/venv/bin/calorie-tracker-mcp",
+      "env": {
+        "CALORIE_TRACKER_DB": "/home/alex/.local/share/calorie-tracker/profiles/sam/calories.db",
+        "CALORIE_TRACKER_TIMEZONE": "America/New_York"
+      }
+    }
+  }
+}

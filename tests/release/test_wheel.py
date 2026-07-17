@@ -1,0 +1,147 @@
+import json
+import os
+import shutil
+import site
+import subprocess
+import sys
+import tempfile
+import venv
+import zipfile
+from collections.abc import Iterator
+from pathlib import Path
+
+import anyio
+import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+ROOT = Path(__file__).parents[2]
+EXPECTED_TOOLS = {
+    "delete_meal",
+    "export_meals",
+    "get_goals",
+    "get_meal",
+    "get_meal_history",
+    "get_summary",
+    "list_meals",
+    "log_meal",
+    "restore_meal",
+    "set_goals",
+    "update_meal",
+}
+
+
+def _run(*args: str | Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(arg) for arg in args],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+@pytest.fixture(scope="session")
+def wheel_path() -> Path:
+    shutil.rmtree(ROOT / "dist", ignore_errors=True)
+    result = _run(
+        sys.executable,
+        "-m",
+        "build",
+        "--no-isolation",
+        "--wheel",
+        "--outdir",
+        ROOT / "dist",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    wheels = list((ROOT / "dist").glob("calorie_tracker_mcp-*.whl"))
+    assert len(wheels) == 1
+    return wheels[0]
+
+
+@pytest.fixture()
+def installed_wheel(tmp_path: Path, wheel_path: Path) -> Iterator[Path]:
+    environment = tmp_path / "wheel-venv"
+    venv.EnvBuilder(with_pip=True).create(environment)
+    python = environment / "bin" / "python"
+    result = _run(python, "-m", "pip", "install", "--no-deps", wheel_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    # Release tests are intentionally offline. The wheel under test is isolated in the
+    # temporary venv; only its already-approved runtime dependencies are bridged from
+    # the development environment.
+    dependency_bridge = (
+        Path(
+            _run(
+                python,
+                "-c",
+                "import site; print(site.getsitepackages()[0])",
+            ).stdout.strip()
+        )
+        / "release-test-dependencies.pth"
+    )
+    dependency_bridge.write_text(site.getsitepackages()[0] + "\n", encoding="utf-8")
+    yield environment
+
+
+def test_wheel_contains_sql_migrations(wheel_path: Path) -> None:
+    with zipfile.ZipFile(wheel_path) as wheel:
+        members = set(wheel.namelist())
+    assert "calorie_tracker/adapters/migrations/001_initial.sql" in members
+
+
+def test_wheel_installs_package_and_both_console_scripts(installed_wheel: Path) -> None:
+    python = installed_wheel / "bin" / "python"
+    result = _run(
+        python,
+        "-c",
+        "import calorie_tracker; print(calorie_tracker.__file__)",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert str(installed_wheel) in result.stdout
+    assert (installed_wheel / "bin" / "calorie-tracker").is_file()
+    assert (installed_wheel / "bin" / "calorie-tracker-mcp").is_file()
+
+
+def test_installed_cli_runs_migrations_and_doctor(installed_wheel: Path, tmp_path: Path) -> None:
+    database = tmp_path / "profile" / "calories.db"
+    env = {
+        **os.environ,
+        "CALORIE_TRACKER_DB": str(database),
+        "CALORIE_TRACKER_TIMEZONE": "America/New_York",
+    }
+    result = _run(installed_wheel / "bin" / "calorie-tracker", "doctor", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr == ""
+    envelope = json.loads(result.stdout)
+    assert envelope["ok"] is True
+    assert envelope["data"]["doctor"]["schema_version"] == 1
+    assert envelope["data"]["doctor"]["integrity_status"] == "ok"
+    assert database.is_file()
+
+
+def test_installed_mcp_executable_supports_official_tool_discovery(
+    installed_wheel: Path, tmp_path: Path
+) -> None:
+    async def discover() -> set[str]:
+        parameters = StdioServerParameters(
+            command=str(installed_wheel / "bin" / "calorie-tracker-mcp"),
+            env={
+                **os.environ,
+                "CALORIE_TRACKER_DB": str(tmp_path / "mcp.db"),
+                "CALORIE_TRACKER_TIMEZONE": "America/New_York",
+            },
+        )
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stderr:
+            async with (
+                stdio_client(parameters, errlog=stderr) as (read, write),
+                ClientSession(read, write) as session,
+            ):
+                await session.initialize()
+                result = await session.list_tools()
+            stderr.seek(0)
+            assert "Traceback" not in stderr.read()
+            return {tool.name for tool in result.tools}
+
+    assert anyio.run(discover) == EXPECTED_TOOLS
