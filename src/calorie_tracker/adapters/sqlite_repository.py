@@ -43,6 +43,9 @@ class SQLiteRepository:
             cls._prepare_database_path(settings.db_path)
             connection = sqlite3.connect(settings.db_path, isolation_level=None)
             connection.row_factory = sqlite3.Row
+            connection.create_function(
+                "unicode_casefold", 1, cls._unicode_casefold, deterministic=True
+            )
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA busy_timeout = 5000")
@@ -68,6 +71,10 @@ class SQLiteRepository:
     @staticmethod
     def _now() -> str:
         return datetime.now(UTC).isoformat()
+
+    @staticmethod
+    def _unicode_casefold(value: str | None) -> str:
+        return value.casefold() if value is not None else ""
 
     @staticmethod
     def _initial_migration_statements() -> tuple[str, ...]:
@@ -287,12 +294,18 @@ class SQLiteRepository:
         if filters.search is not None:
             clauses.append(
                 """(
-                    instr(lower(m.raw_text), lower(?)) > 0
-                    OR instr(lower(COALESCE(m.meal_label, '')), lower(?)) > 0
+                    instr(unicode_casefold(m.raw_text), unicode_casefold(?)) > 0
+                    OR instr(
+                        unicode_casefold(COALESCE(m.meal_label, '')),
+                        unicode_casefold(?)
+                    ) > 0
                     OR EXISTS (
                         SELECT 1 FROM meal_items search_items
                         WHERE search_items.meal_id = m.id
-                          AND instr(lower(search_items.name), lower(?)) > 0
+                          AND instr(
+                              unicode_casefold(search_items.name),
+                              unicode_casefold(?)
+                          ) > 0
                     )
                 )"""
             )
@@ -372,9 +385,13 @@ class SQLiteRepository:
         return payload[0], payload[1], payload[2], payload[3]
 
     def _meal_from_row(self, row: sqlite3.Row) -> Meal:
-        item_rows = self.connection.execute(
-            "SELECT * FROM meal_items WHERE meal_id = ? ORDER BY position", (row["id"],)
-        ).fetchall()
+        try:
+            item_rows = self.connection.execute(
+                "SELECT * FROM meal_items WHERE meal_id = ? ORDER BY position",
+                (row["id"],),
+            ).fetchall()
+        except sqlite3.Error as error:
+            raise StorageError() from error
         items = tuple(
             MealItem(
                 id=str(item["id"]),

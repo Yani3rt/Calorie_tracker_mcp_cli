@@ -99,6 +99,27 @@ def test_search_is_case_insensitive_across_raw_text_label_and_item_name(
     assert [meal.id for meal in page.items] == [expected]
 
 
+@pytest.mark.parametrize("query", ["café", "crème brûlée", "piñata"])
+def test_search_casefolds_non_ascii_raw_text_label_and_item_name(
+    tmp_path: Path, query: str
+) -> None:
+    service, _ = _service(tmp_path)
+    meal = service.log_meal(
+        "unicode",
+        _draft(
+            11,
+            MealType.LUNCH,
+            "CAFÉ au lait",
+            label="CRÈME BRÛLÉE",
+            item_name="PIÑATA fruit",
+        ),
+    ).meal
+
+    page = service.list_meals(MealFilter(search=query))
+
+    assert [result.id for result in page.items] == [meal.id]
+
+
 def test_deleted_meals_are_hidden_by_default_but_can_be_included(tmp_path: Path) -> None:
     service, _, (breakfast_id, lunch_id, dinner_id) = _seed(tmp_path)
 
