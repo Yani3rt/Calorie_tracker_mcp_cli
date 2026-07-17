@@ -28,8 +28,14 @@ def normalize_meal_time(
         if local_time is not None:
             raise ValidationError("A local date is required when local time is provided.")
         current = datetime.now(zone) if now is None else _local_now(now, zone)
-        local_date = current.date()
-        local_time = current.time().replace(tzinfo=None)
+        return TimeResult(
+            MealTime(
+                current.date(),
+                current.time().replace(tzinfo=None),
+                timezone,
+                current.astimezone(UTC),
+            )
+        )
 
     if not isinstance(local_date, date) or isinstance(local_date, datetime):
         raise ValidationError("Local date must be a date or null.")

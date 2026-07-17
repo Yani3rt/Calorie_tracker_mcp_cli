@@ -34,6 +34,17 @@ def test_unambiguous_time_resolves_to_utc_and_missing_date_uses_local_now() -> N
     assert current.value.local_time == time(22, 15)
 
 
+def test_omitted_values_preserve_known_now_during_fall_back_hour() -> None:
+    now = datetime(2026, 11, 1, 6, 30, tzinfo=UTC)
+
+    result = normalize_meal_time(None, None, "America/New_York", now=now)
+
+    assert result.value.local_date == date(2026, 11, 1)
+    assert result.value.local_time == time(1, 30)
+    assert result.value.occurred_at_utc == now
+    assert result.warnings == ()
+
+
 def test_time_without_date_is_rejected() -> None:
     with pytest.raises(ValidationError, match="date"):
         normalize_meal_time(None, time(12, 30), "America/New_York")
