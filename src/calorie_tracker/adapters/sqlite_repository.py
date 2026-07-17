@@ -3,6 +3,7 @@ import binascii
 import json
 import os
 import sqlite3
+import stat
 from contextlib import suppress
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -40,6 +41,7 @@ from calorie_tracker.ports.repository import (
     RevisionRecord,
     SummaryAggregateRows,
 )
+from calorie_tracker.private_files import secure_parent
 
 _INITIAL_MIGRATION_VERSION = 1
 _INITIAL_MIGRATION_NAME = "001_initial"
@@ -309,35 +311,155 @@ class SQLiteRepository:
             raise StorageError() from error
 
     def backup_database(self, output_path: Path, *, overwrite: bool) -> str:
-        destination = output_path.expanduser().resolve()
-        if destination == self._settings.db_path.resolve():
-            raise ValidationError("Backup path must differ from the database path.")
-        if destination.exists() and not overwrite:
-            raise ValidationError("Backup file already exists.")
-        created = not destination.exists()
-        try:
-            destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.chmod(destination.parent, 0o700)
-            if overwrite:
-                destination.unlink(missing_ok=True)
-            target = sqlite3.connect(destination)
+        with secure_parent(output_path, operation="Backup") as secured:
+            destination = secured.absolute_path
+            source = self._settings.db_path.expanduser().resolve()
+            if destination == source or self._same_file(
+                source, secured.descriptor, secured.leaf_name
+            ):
+                raise ValidationError("Backup path must differ from the database path.")
+            if self._leaf_exists(secured.descriptor, secured.leaf_name) and not overwrite:
+                raise ValidationError("Backup file already exists.")
+
+            staging_name = f".backup-{uuid4().hex}.tmp"
+            staging_path = destination.parent / staging_name
+            staging_descriptor = self._reserve_private_file(
+                secured.descriptor, staging_name
+            )
             try:
-                self.connection.backup(target)
-                integrity_status = str(target.execute("PRAGMA integrity_check").fetchone()[0])
+                staging_uri = f"{staging_path.as_uri()}?mode=rw&nofollow=1"
+                target = sqlite3.connect(staging_uri, uri=True)
+                try:
+                    self.connection.backup(target)
+                    integrity_status = str(
+                        target.execute("PRAGMA integrity_check").fetchone()[0]
+                    )
+                finally:
+                    target.close()
+                if integrity_status != "ok":
+                    raise StorageError()
+                self._verify_reserved_file(
+                    secured.descriptor, staging_name, staging_descriptor
+                )
+                os.fsync(staging_descriptor)
+                self._place_backup(
+                    secured.descriptor,
+                    staging_name,
+                    secured.leaf_name,
+                    overwrite=overwrite,
+                )
+                return integrity_status
+            except ValidationError:
+                raise
+            except (OSError, sqlite3.Error) as error:
+                raise StorageError() from error
             finally:
-                target.close()
-            os.chmod(destination, 0o600)
-            if integrity_status != "ok":
-                destination.unlink(missing_ok=True)
-                raise StorageError()
-            return integrity_status
-        except ValidationError:
+                os.close(staging_descriptor)
+                self._cleanup_staging_files(secured.descriptor, staging_name)
+
+    @staticmethod
+    def _leaf_exists(parent_descriptor: int, leaf_name: str) -> bool:
+        try:
+            os.stat(leaf_name, dir_fd=parent_descriptor, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return True
+
+    @staticmethod
+    def _same_file(source: Path, parent_descriptor: int, leaf_name: str) -> bool:
+        try:
+            source_status = os.stat(source)
+            destination_status = os.stat(
+                leaf_name, dir_fd=parent_descriptor, follow_symlinks=False
+            )
+        except FileNotFoundError:
+            return False
+        return (
+            source_status.st_dev == destination_status.st_dev
+            and source_status.st_ino == destination_status.st_ino
+        )
+
+    @staticmethod
+    def _reserve_private_file(parent_descriptor: int, staging_name: str) -> int:
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(
+            staging_name,
+            flags,
+            0o600,
+            dir_fd=parent_descriptor,
+        )
+        try:
+            os.fchmod(descriptor, 0o600)
+        except OSError:
+            os.close(descriptor)
+            with suppress(OSError):
+                os.unlink(staging_name, dir_fd=parent_descriptor)
             raise
-        except (OSError, sqlite3.Error) as error:
-            if created:
-                with suppress(OSError):
-                    destination.unlink(missing_ok=True)
-            raise StorageError() from error
+        return descriptor
+
+    @staticmethod
+    def _verify_reserved_file(
+        parent_descriptor: int, staging_name: str, staging_descriptor: int
+    ) -> None:
+        reserved_status = os.fstat(staging_descriptor)
+        current_status = os.stat(
+            staging_name,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        if (
+            not stat.S_ISREG(current_status.st_mode)
+            or reserved_status.st_dev != current_status.st_dev
+            or reserved_status.st_ino != current_status.st_ino
+        ):
+            raise StorageError()
+
+    @staticmethod
+    def _place_backup(
+        parent_descriptor: int,
+        staging_name: str,
+        leaf_name: str,
+        *,
+        overwrite: bool,
+    ) -> None:
+        try:
+            if overwrite:
+                try:
+                    leaf_status = os.stat(
+                        leaf_name,
+                        dir_fd=parent_descriptor,
+                        follow_symlinks=False,
+                    )
+                except FileNotFoundError:
+                    leaf_status = None
+                if leaf_status is not None and stat.S_ISLNK(leaf_status.st_mode):
+                    raise ValidationError(
+                        "Backup output path must not contain symbolic links."
+                    )
+                os.replace(
+                    staging_name,
+                    leaf_name,
+                    src_dir_fd=parent_descriptor,
+                    dst_dir_fd=parent_descriptor,
+                )
+            else:
+                os.link(
+                    staging_name,
+                    leaf_name,
+                    src_dir_fd=parent_descriptor,
+                    dst_dir_fd=parent_descriptor,
+                    follow_symlinks=False,
+                )
+                os.unlink(staging_name, dir_fd=parent_descriptor)
+            os.fsync(parent_descriptor)
+        except FileExistsError:
+            raise ValidationError("Backup file already exists.") from None
+
+    @staticmethod
+    def _cleanup_staging_files(parent_descriptor: int, staging_name: str) -> None:
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            with suppress(OSError):
+                os.unlink(f"{staging_name}{suffix}", dir_fd=parent_descriptor)
 
     @classmethod
     def _goal_from_row(cls, row: sqlite3.Row) -> Goal:

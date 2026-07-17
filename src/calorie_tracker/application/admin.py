@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from calorie_tracker.domain.errors import ValidationError
 from calorie_tracker.ports.repository import Profile, Repository
+from calorie_tracker.private_files import absolute_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,5 +87,9 @@ class AdminService:
         )
 
     def backup(self, output_path: Path, *, overwrite: bool = False) -> BackupResult:
+        if not isinstance(output_path, Path):
+            raise ValidationError("Backup output path is invalid.")
+        if type(overwrite) is not bool:
+            raise ValidationError("overwrite must be a boolean.")
         integrity_status = self._repository.backup_database(output_path, overwrite=overwrite)
-        return BackupResult(output_path.expanduser().resolve(), integrity_status)
+        return BackupResult(absolute_path(output_path), integrity_status)

@@ -1,4 +1,5 @@
 import csv
+import errno
 import io
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 from calorie_tracker.domain.errors import StorageError, ValidationError
 from calorie_tracker.domain.models import Meal
 from calorie_tracker.ports.repository import MealFilter, Repository
+from calorie_tracker.private_files import secure_parent
 
 CSV_COLUMNS = (
     "id",
@@ -72,8 +74,14 @@ class ExportService:
         if output_path is None:
             return ExportResult(normalized_format, len(page.items), content, None)
 
-        destination = output_path.expanduser().resolve()
-        self._write_private(destination, content, overwrite=overwrite)
+        with secure_parent(output_path, operation="Export") as secured:
+            self._write_private(
+                secured.descriptor,
+                secured.leaf_name,
+                content,
+                overwrite=overwrite,
+            )
+            destination = secured.absolute_path
         return ExportResult(normalized_format, len(page.items), None, destination)
 
     @staticmethod
@@ -124,18 +132,24 @@ class ExportService:
         return output.getvalue()
 
     @staticmethod
-    def _write_private(destination: Path, content: str, *, overwrite: bool) -> None:
-        if destination.exists() and not overwrite:
-            raise ValidationError("Export file already exists.")
+    def _write_private(
+        parent_descriptor: int,
+        leaf_name: str,
+        content: str,
+        *,
+        overwrite: bool,
+    ) -> None:
         flags = os.O_WRONLY | os.O_CREAT
         flags |= os.O_TRUNC if overwrite else os.O_EXCL
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
+        flags |= getattr(os, "O_NOFOLLOW", 0)
         descriptor: int | None = None
         try:
-            destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.chmod(destination.parent, 0o700)
-            descriptor = os.open(destination, flags, 0o600)
+            descriptor = os.open(
+                leaf_name,
+                flags,
+                0o600,
+                dir_fd=parent_descriptor,
+            )
             os.fchmod(descriptor, 0o600)
             with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as file:
                 descriptor = None
@@ -143,6 +157,10 @@ class ExportService:
         except FileExistsError:
             raise ValidationError("Export file already exists.") from None
         except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise ValidationError(
+                    "Export output path must not contain symbolic links."
+                ) from None
             raise StorageError() from error
         finally:
             if descriptor is not None:

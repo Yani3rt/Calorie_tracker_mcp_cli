@@ -82,3 +82,43 @@ def test_inline_csv_has_fixed_columns_rfc4180_quoting_and_canonical_items(tmp_pa
         assert rows[0]["estimated_total_protein_g"] == "10.0"
     finally:
         repository.close()
+
+
+@pytest.mark.parametrize("symlink_kind", ["leaf", "parent"])
+def test_export_rejects_dangling_leaf_and_symlink_parent(tmp_path, symlink_kind) -> None:
+    repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
+    try:
+        repository.create_meal(_draft(0), idempotency_key=f"symlink-{symlink_kind}")
+        redirected = tmp_path / "redirected"
+        if symlink_kind == "leaf":
+            output = tmp_path / "meals.json"
+            output.symlink_to(redirected)
+        else:
+            real_parent = tmp_path / "real-parent"
+            real_parent.mkdir()
+            linked_parent = tmp_path / "linked-parent"
+            linked_parent.symlink_to(real_parent, target_is_directory=True)
+            output = linked_parent / "meals.json"
+        with pytest.raises(ValidationError, match="symbolic link"):
+            ExportService(repository).export_meals(
+                "json", MealFilter(limit=1), output, overwrite=False
+            )
+        assert not redirected.exists()
+        if symlink_kind == "parent":
+            assert not (real_parent / "meals.json").exists()
+    finally:
+        repository.close()
+
+
+def test_export_preserves_existing_parent_mode(tmp_path) -> None:
+    repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
+    try:
+        parent = tmp_path / "shared"
+        parent.mkdir(mode=0o755)
+        parent.chmod(0o755)
+        output = parent / "meals.json"
+        ExportService(repository).export_meals("json", MealFilter(limit=1), output, overwrite=False)
+        assert stat.S_IMODE(parent.stat().st_mode) == 0o755
+        assert stat.S_IMODE(output.stat().st_mode) == 0o600
+    finally:
+        repository.close()

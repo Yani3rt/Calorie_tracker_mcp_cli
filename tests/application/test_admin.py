@@ -8,7 +8,7 @@ import pytest
 from calorie_tracker.adapters.sqlite_repository import SQLiteRepository
 from calorie_tracker.application.admin import AdminService
 from calorie_tracker.config import Settings
-from calorie_tracker.domain.errors import ValidationError
+from calorie_tracker.domain.errors import StorageError, ValidationError
 from calorie_tracker.domain.models import Confidence, MealDraft, MealType
 
 
@@ -72,5 +72,122 @@ def test_backup_is_consistent_integrity_checked_private_and_overwrite_safe(tmp_p
             connection.close()
         with pytest.raises(ValidationError, match="already exists"):
             AdminService(repository).backup(backup, overwrite=False)
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize("symlink_kind", ["leaf", "parent"])
+def test_backup_rejects_dangling_leaf_and_symlink_parent(tmp_path, symlink_kind) -> None:
+    repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
+    try:
+        redirected = tmp_path / "redirected.db"
+        if symlink_kind == "leaf":
+            backup = tmp_path / "backup.db"
+            backup.symlink_to(redirected)
+        else:
+            real_parent = tmp_path / "real-parent"
+            real_parent.mkdir()
+            linked_parent = tmp_path / "linked-parent"
+            linked_parent.symlink_to(real_parent, target_is_directory=True)
+            backup = linked_parent / "backup.db"
+        with pytest.raises(ValidationError, match="symbolic link"):
+            AdminService(repository).backup(backup, overwrite=False)
+        assert not redirected.exists()
+        if symlink_kind == "parent":
+            assert not (real_parent / "backup.db").exists()
+    finally:
+        repository.close()
+
+
+def test_backup_preserves_existing_parent_mode(tmp_path) -> None:
+    repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
+    try:
+        parent = tmp_path / "shared"
+        parent.mkdir(mode=0o755)
+        parent.chmod(0o755)
+        backup = parent / "backup.db"
+        AdminService(repository).backup(backup)
+        assert stat.S_IMODE(parent.stat().st_mode) == 0o755
+        assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+    finally:
+        repository.close()
+
+
+def test_backup_no_overwrite_is_atomic_against_competing_destination(tmp_path, monkeypatch) -> None:
+    repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
+    backup = tmp_path / "backup.db"
+    real_connect = sqlite3.connect
+    raced = False
+
+    def racing_connect(path, *args, **kwargs):
+        nonlocal raced
+        if not raced:
+            backup.write_text("competing owner", encoding="utf-8")
+            raced = True
+        return real_connect(path, *args, **kwargs)
+
+    try:
+        monkeypatch.setattr(
+            "calorie_tracker.adapters.sqlite_repository.sqlite3.connect",
+            racing_connect,
+        )
+        with pytest.raises(ValidationError, match="already exists"):
+            AdminService(repository).backup(backup, overwrite=False)
+        assert backup.read_text(encoding="utf-8") == "competing owner"
+        assert not list(tmp_path.glob(".*backup*.tmp"))
+    finally:
+        repository.close()
+
+
+def test_backup_validates_path_and_explicit_overwrite_flag(tmp_path) -> None:
+    repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
+    admin = AdminService(repository)
+    try:
+        with pytest.raises(ValidationError, match="path"):
+            admin.backup("backup.db")  # type: ignore[arg-type]
+        with pytest.raises(ValidationError, match="overwrite"):
+            admin.backup(tmp_path / "backup.db", overwrite="no")  # type: ignore[arg-type]
+        assert not (tmp_path / "backup.db").exists()
+    finally:
+        repository.close()
+
+
+def test_backup_failure_cleans_staging_file(tmp_path, monkeypatch) -> None:
+    repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
+    real_connect = sqlite3.connect
+
+    def failing_connect(path, *args, **kwargs):
+        if ".backup-" in str(path):
+            raise sqlite3.OperationalError("private database failure details")
+        return real_connect(path, *args, **kwargs)
+
+    try:
+        monkeypatch.setattr(
+            "calorie_tracker.adapters.sqlite_repository.sqlite3.connect",
+            failing_connect,
+        )
+        with pytest.raises(StorageError, match="Storage operation failed"):
+            AdminService(repository).backup(tmp_path / "backup.db")
+        assert not list(tmp_path.glob(".backup-*.tmp"))
+        assert not (tmp_path / "backup.db").exists()
+    finally:
+        repository.close()
+
+
+def test_backup_reservation_failure_cleans_staging_file(tmp_path, monkeypatch) -> None:
+    repository = SQLiteRepository.open(Settings(tmp_path / "calories.db", "UTC"))
+
+    def failing_fchmod(descriptor, mode):
+        raise OSError("private chmod failure details")
+
+    try:
+        monkeypatch.setattr(
+            "calorie_tracker.adapters.sqlite_repository.os.fchmod",
+            failing_fchmod,
+        )
+        with pytest.raises(StorageError, match="Storage operation failed"):
+            AdminService(repository).backup(tmp_path / "backup.db")
+        assert not list(tmp_path.glob(".backup-*.tmp"))
+        assert not (tmp_path / "backup.db").exists()
     finally:
         repository.close()
