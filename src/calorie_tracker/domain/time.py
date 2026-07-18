@@ -56,6 +56,17 @@ def normalize_meal_time(
     return TimeResult(MealTime(local_date, local_time, timezone, candidates[0][0]))
 
 
+def validate_not_future(local_date: date, timezone: str, now: datetime) -> None:
+    """Reject dates after the current profile-local calendar date."""
+    try:
+        zone = ZoneInfo(timezone)
+    except (TypeError, ZoneInfoNotFoundError):
+        raise ValidationError("Timezone must be a valid IANA timezone.") from None
+    current = _local_now(now, zone)
+    if local_date > current.date():
+        raise ValidationError("Meal date must not be in the future.")
+
+
 def _local_now(now: datetime, zone: ZoneInfo) -> datetime:
     if not isinstance(now, datetime) or now.tzinfo is None:
         raise ValidationError("now must be an aware datetime.")

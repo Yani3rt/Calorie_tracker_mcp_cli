@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,9 @@ if [[ "${1:-}" == "-c" ]]; then
   printf '%s\\n' "${FAKE_PYTHON_VERSION:-3 12}"
   exit 0
 fi
+if [[ "${1:-}" == *"safe_managed.py" ]]; then
+  exec "$REAL_PYTHON" "$@"
+fi
 if [[ "${1:-}" == "-m" && "${2:-}" == "venv" ]]; then
   target=$3
   mkdir -p "$target/bin"
@@ -68,6 +72,7 @@ exit 64
         "HOME": str(home),
         "XDG_DATA_HOME": str(data_home),
         "FAKE_COMMAND_LOG": str(log),
+        "REAL_PYTHON": sys.executable,
     }
     return env, log
 
@@ -172,6 +177,93 @@ def test_installer_uses_the_supplied_wheel_and_prints_exact_executable_paths(
     assert f"pip install {wheel.resolve()}" in commands
     assert "pip install calorie-tracker-mcp" not in commands
     assert not (Path(env["HOME"]) / ".bashrc").exists()
+
+
+@pytest.mark.parametrize("script", [INSTALLER, UNINSTALLER])
+def test_fedora_scripts_reject_a_symlinked_managed_root_without_touching_target(
+    tmp_path: Path, fake_python: tuple[dict[str, str], Path], script: Path
+) -> None:
+    env, _ = fake_python
+    data_home = Path(env["XDG_DATA_HOME"])
+    data_home.mkdir()
+    victim = tmp_path / "victim"
+    (victim / "venv").mkdir(parents=True)
+    marker = victim / "venv" / "keep"
+    marker.write_text("safe", encoding="utf-8")
+    (data_home / "calorie-tracker").symlink_to(victim, target_is_directory=True)
+    arguments = (tmp_path / "package.whl",) if script == INSTALLER else ()
+    if arguments:
+        arguments[0].touch()
+
+    result = _run(script, *arguments, env=env)
+
+    assert result.returncode != 0
+    assert "symbolic link" in result.stderr.lower()
+    assert marker.read_text(encoding="utf-8") == "safe"
+
+
+@pytest.mark.parametrize("script", [INSTALLER, UNINSTALLER])
+def test_fedora_scripts_reject_symlinks_in_xdg_path_components(
+    tmp_path: Path, fake_python: tuple[dict[str, str], Path], script: Path
+) -> None:
+    env, _ = fake_python
+    real_root = tmp_path / "real-xdg"
+    real_root.mkdir()
+    linked_root = tmp_path / "linked-xdg"
+    linked_root.symlink_to(real_root, target_is_directory=True)
+    env["XDG_DATA_HOME"] = str(linked_root / "nested")
+    arguments = (tmp_path / "package.whl",) if script == INSTALLER else ()
+    if arguments:
+        arguments[0].touch()
+
+    result = _run(script, *arguments, env=env)
+
+    assert result.returncode != 0
+    assert "symbolic link" in result.stderr.lower()
+    assert not (real_root / "nested" / "calorie-tracker").exists()
+
+
+@pytest.mark.parametrize("delete_data", [False, True])
+def test_pinned_removal_does_not_follow_managed_parent_replacement(
+    tmp_path: Path, delete_data: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+
+    helper_path = ROOT / "scripts" / "safe_managed.py"
+    spec = importlib.util.spec_from_file_location("safe_managed", helper_path)
+    assert spec is not None and spec.loader is not None
+    helper = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "safe_managed", helper)
+    spec.loader.exec_module(helper)
+
+    data_root = tmp_path / "xdg"
+    managed = data_root / "calorie-tracker"
+    (managed / "venv").mkdir(parents=True)
+    (managed / "profiles").mkdir()
+    victim = tmp_path / "victim"
+    (victim / "venv").mkdir(parents=True)
+    victim_marker = victim / "venv" / "keep"
+    victim_marker.write_text("safe", encoding="utf-8")
+    displaced = tmp_path / "displaced-managed"
+    original = helper._remove_tree_contents if delete_data else helper._remove_entry
+    raced = False
+
+    def racing_remove(*args, **kwargs):
+        nonlocal raced
+        if not raced:
+            managed.rename(displaced)
+            managed.symlink_to(victim, target_is_directory=True)
+            raced = True
+        return original(*args, **kwargs)
+
+    target = "_remove_tree_contents" if delete_data else "_remove_entry"
+    monkeypatch.setattr(helper, target, racing_remove)
+
+    with pytest.raises(helper.UnsafeManagedPathError):
+        helper.remove_managed(data_root, delete_data=delete_data)
+
+    assert victim_marker.read_text(encoding="utf-8") == "safe"
+    assert victim.is_dir()
 
 
 def test_uninstall_preserves_profile_data_by_default(

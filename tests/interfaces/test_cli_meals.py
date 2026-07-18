@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -9,7 +10,11 @@ CLI = Path(__file__).parents[2] / ".venv" / "bin" / "calorie-tracker"
 
 def run_cli(db: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [str(CLI), "--db", str(db), *args], text=True, capture_output=True, check=False
+        [str(CLI), "--db", str(db), *args],
+        text=True,
+        capture_output=True,
+        check=False,
+        env={**os.environ, "CALORIE_TRACKER_TIMEZONE": "America/New_York"},
     )
 
 
@@ -131,6 +136,104 @@ def test_idempotency_conflict_uses_exit_four(tmp_path: Path) -> None:
     result = run_cli(db, "meal", "add", "--input-json", json.dumps(payload))
     assert result.returncode == 4
     assert "Traceback" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("item", [{"name": "Rice"}, {"name": "Rice", "quantity": "   "}])
+def test_cli_rejects_missing_or_blank_item_quantity_as_validation(
+    tmp_path: Path, item: dict[str, str]
+) -> None:
+    payload = {
+        "idempotency_key": "quantity-contract",
+        "local_date": "2026-07-17",
+        "meal_type": "lunch",
+        "items": [
+            {
+                **item,
+                "estimated_calories": 100,
+                "estimated_protein_g": 2,
+                "confidence": "medium",
+            }
+        ],
+        "estimated_total_calories": 100,
+        "estimated_total_protein_g": 2,
+        "confidence": "medium",
+        "raw_text": "Rice",
+    }
+
+    result = run_cli(tmp_path / "calories.db", "meal", "add", "--input-json", json.dumps(payload))
+
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["error"]["code"] == "validation_error"
+    assert "storage_error" not in result.stdout
+
+
+def test_cli_update_returns_audit_and_dst_and_item_warnings(tmp_path: Path) -> None:
+    database = tmp_path / "calories.db"
+    meal = add_meal(database, "warning-update")
+    patch = {
+        "local_date": "2025-11-02",
+        "local_time": "01:30:00",
+        "items": [
+            {
+                "name": "Rice",
+                "quantity": "1 spoon",
+                "estimated_calories": 1,
+                "estimated_protein_g": 1,
+                "confidence": "low",
+            }
+        ],
+    }
+    env = {**os.environ, "CALORIE_TRACKER_TIMEZONE": "America/New_York"}
+    completed = subprocess.run(
+        [
+            str(CLI),
+            "--db",
+            str(database),
+            "meal",
+            "update",
+            str(meal["id"]),
+            "--expected-revision",
+            "1",
+            "--input-json",
+            json.dumps(patch),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+        env=env,
+    )
+    payload = json.loads(completed.stdout)
+
+    assert completed.returncode == 0
+    assert payload["data"]["audit"]["item_calories"] == 1
+    assert "Local time is ambiguous because of daylight saving time." in payload["warnings"]
+    assert "Meal total differs materially from item subtotals." in payload["warnings"]
+
+
+def test_cli_update_rejects_nonexistent_dst_time(tmp_path: Path) -> None:
+    database = tmp_path / "calories.db"
+    meal = add_meal(database, "nonexistent-update")
+    completed = subprocess.run(
+        [
+            str(CLI),
+            "--db",
+            str(database),
+            "meal",
+            "update",
+            str(meal["id"]),
+            "--expected-revision",
+            "1",
+            "--input-json",
+            '{"local_date":"2025-03-09","local_time":"02:30:00"}',
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+        env={**os.environ, "CALORIE_TRACKER_TIMEZONE": "America/New_York"},
+    )
+
+    assert completed.returncode == 2
+    assert json.loads(completed.stdout)["error"]["code"] == "validation_error"
 
 
 @pytest.mark.parametrize(

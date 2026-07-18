@@ -1,0 +1,5 @@
+include README.md
+include scripts/install-fedora.sh
+include scripts/uninstall-fedora.sh
+include scripts/safe_managed.py
+include docs/examples/mcp-config.json

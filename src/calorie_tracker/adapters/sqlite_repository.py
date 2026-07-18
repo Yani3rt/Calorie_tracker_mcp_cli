@@ -4,7 +4,9 @@ import json
 import os
 import sqlite3
 import stat
-from contextlib import suppress
+import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from pathlib import Path
@@ -32,11 +34,12 @@ from calorie_tracker.domain.models import (
     MealType,
     RevisionAction,
 )
-from calorie_tracker.domain.time import normalize_meal_time
+from calorie_tracker.domain.time import normalize_meal_time, validate_not_future
 from calorie_tracker.ports.repository import (
     AggregateRow,
     DatabaseDiagnostics,
     MealFilter,
+    MealWriteResult,
     Page,
     Profile,
     RevisionRecord,
@@ -49,12 +52,25 @@ _INITIAL_MIGRATION_NAME = "001_initial"
 
 
 class SQLiteRepository:
-    def __init__(self, connection: sqlite3.Connection, settings: Settings) -> None:
+    def __init__(
+        self,
+        connection: sqlite3.Connection,
+        settings: Settings,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
         self.connection = connection
         self._settings = settings
+        self._clock = clock or self._system_clock
+        database_status = os.stat(settings.db_path)
+        self._database_identity = (database_status.st_dev, database_status.st_ino)
 
     @classmethod
-    def open(cls, settings: Settings) -> "SQLiteRepository":
+    def open(
+        cls,
+        settings: Settings,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> "SQLiteRepository":
         cls._validate_timezone(settings.initial_timezone)
         connection: sqlite3.Connection | None = None
         try:
@@ -68,7 +84,7 @@ class SQLiteRepository:
             connection.execute("PRAGMA busy_timeout = 5000")
             cls._enable_wal(connection)
             os.chmod(settings.db_path, 0o600)
-            repository = cls(connection, settings)
+            repository = cls(connection, settings, clock)
             repository.initialize()
             return repository
         except sqlite3.Error as error:
@@ -112,8 +128,82 @@ class SQLiteRepository:
             raise ValidationError("Timezone is invalid.") from None
 
     @staticmethod
-    def _now() -> str:
-        return datetime.now(UTC).isoformat()
+    def _system_clock() -> datetime:
+        return datetime.now(UTC)
+
+    def _current_instant(self) -> datetime:
+        current = self._clock()
+        if not isinstance(current, datetime) or current.tzinfo is None:
+            raise ValidationError("Clock must return an aware datetime.")
+        return current.astimezone(UTC)
+
+    def _now(self) -> str:
+        return self._current_instant().isoformat()
+
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Keep all statements in one logical read on a single SQLite snapshot."""
+        owns_transaction = not self.connection.in_transaction
+        try:
+            if owns_transaction:
+                self.connection.execute("BEGIN")
+            yield
+            if owns_transaction and self.connection.in_transaction:
+                self.connection.execute("COMMIT")
+        except sqlite3.Error as error:
+            if owns_transaction:
+                self._rollback_if_needed()
+            raise StorageError() from error
+        except BaseException:
+            if owns_transaction:
+                self._rollback_if_needed()
+            raise
+
+    def assert_export_destination_safe(
+        self,
+        output_path: Path,
+        parent_descriptor: int,
+        leaf_name: str,
+    ) -> None:
+        database_path = Path(os.path.abspath(os.fspath(self._settings.db_path.expanduser())))
+        protected_paths = tuple(
+            Path(f"{database_path}{suffix}") for suffix in ("", "-wal", "-shm", "-journal")
+        )
+        if output_path in protected_paths:
+            raise ValidationError("Export path must differ from the SQLite database and sidecars.")
+
+        try:
+            destination_status = os.stat(
+                leaf_name,
+                dir_fd=parent_descriptor,
+                follow_symlinks=False,
+            )
+        except FileNotFoundError:
+            return
+        protected_identities = self._protected_storage_identities(protected_paths)
+        if (destination_status.st_dev, destination_status.st_ino) in protected_identities:
+            raise ValidationError("Export path must differ from the SQLite database and sidecars.")
+
+    def assert_export_descriptor_safe(self, descriptor: int) -> None:
+        database_path = Path(os.path.abspath(os.fspath(self._settings.db_path.expanduser())))
+        protected_paths = tuple(
+            Path(f"{database_path}{suffix}") for suffix in ("", "-wal", "-shm", "-journal")
+        )
+        status = os.fstat(descriptor)
+        if (status.st_dev, status.st_ino) in self._protected_storage_identities(protected_paths):
+            raise ValidationError("Export path must differ from the SQLite database and sidecars.")
+
+    def _protected_storage_identities(
+        self, protected_paths: tuple[Path, ...]
+    ) -> set[tuple[int, int]]:
+        identities = {self._database_identity}
+        for path in protected_paths[1:]:
+            try:
+                status = os.stat(path, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            identities.add((status.st_dev, status.st_ino))
+        return identities
 
     @staticmethod
     def _unicode_casefold(value: str | None) -> str:
@@ -253,6 +343,12 @@ class SQLiteRepository:
         return tuple(self._goal_from_row(row) for row in rows)
 
     def summary_aggregates(self, start_date: date, end_date: date) -> SummaryAggregateRows:
+        with self.read_snapshot():
+            return self._summary_aggregates_in_snapshot(start_date, end_date)
+
+    def _summary_aggregates_in_snapshot(
+        self, start_date: date, end_date: date
+    ) -> SummaryAggregateRows:
         parameters = (start_date.isoformat(), end_date.isoformat())
         base = "deleted_at IS NULL AND local_date >= ? AND local_date <= ?"
         try:
@@ -353,12 +449,19 @@ class SQLiteRepository:
                 raise ValidationError("Backup file already exists.")
 
             staging_name = f".backup-{uuid4().hex}.tmp"
-            staging_path = destination.parent / staging_name
             staging_descriptor = self._reserve_private_file(secured.descriptor, staging_name)
+            staging_path = self._sqlite_staging_path(
+                secured.descriptor,
+                destination.parent,
+                staging_name,
+            )
+            placed = False
+            succeeded = False
             try:
                 staging_uri = f"{staging_path.as_uri()}?mode=rw&nofollow=1"
                 target = sqlite3.connect(staging_uri, uri=True)
                 try:
+                    self._verify_path_matches_descriptor(staging_path, staging_descriptor)
                     self.connection.backup(target)
                     integrity_status = str(target.execute("PRAGMA integrity_check").fetchone()[0])
                 finally:
@@ -366,6 +469,7 @@ class SQLiteRepository:
                 if integrity_status != "ok":
                     raise StorageError()
                 self._verify_reserved_file(secured.descriptor, staging_name, staging_descriptor)
+                self._verify_public_parent(destination.parent, secured.descriptor)
                 os.fsync(staging_descriptor)
                 self._place_backup(
                     secured.descriptor,
@@ -373,14 +477,103 @@ class SQLiteRepository:
                     secured.leaf_name,
                     overwrite=overwrite,
                 )
+                placed = True
+                self._verify_placed_file(
+                    secured.descriptor,
+                    secured.leaf_name,
+                    staging_descriptor,
+                )
+                self._verify_public_parent(destination.parent, secured.descriptor)
+                succeeded = True
                 return integrity_status
             except ValidationError:
                 raise
             except (OSError, sqlite3.Error) as error:
                 raise StorageError() from error
             finally:
+                if placed and not succeeded:
+                    self._remove_if_same_file(
+                        secured.descriptor,
+                        secured.leaf_name,
+                        staging_descriptor,
+                    )
                 os.close(staging_descriptor)
                 self._cleanup_staging_files(secured.descriptor, staging_name)
+
+    @staticmethod
+    def _sqlite_staging_path(
+        parent_descriptor: int,
+        public_parent: Path,
+        staging_name: str,
+    ) -> Path:
+        if sys.platform.startswith("linux"):
+            descriptor_root = Path("/proc/self/fd") / str(parent_descriptor)
+            if not descriptor_root.is_dir():
+                raise StorageError()
+            return descriptor_root / staging_name
+        return public_parent / staging_name
+
+    @staticmethod
+    def _verify_path_matches_descriptor(path: Path, descriptor: int) -> None:
+        path_status = os.stat(path, follow_symlinks=False)
+        descriptor_status = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(path_status.st_mode)
+            or path_status.st_dev != descriptor_status.st_dev
+            or path_status.st_ino != descriptor_status.st_ino
+        ):
+            raise StorageError()
+
+    @staticmethod
+    def _verify_public_parent(public_parent: Path, parent_descriptor: int) -> None:
+        public_status = os.stat(public_parent, follow_symlinks=False)
+        descriptor_status = os.fstat(parent_descriptor)
+        if (
+            not stat.S_ISDIR(public_status.st_mode)
+            or public_status.st_dev != descriptor_status.st_dev
+            or public_status.st_ino != descriptor_status.st_ino
+        ):
+            raise StorageError()
+
+    @staticmethod
+    def _verify_placed_file(
+        parent_descriptor: int,
+        leaf_name: str,
+        staging_descriptor: int,
+    ) -> None:
+        placed_status = os.stat(
+            leaf_name,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        staging_status = os.fstat(staging_descriptor)
+        if (
+            placed_status.st_dev != staging_status.st_dev
+            or placed_status.st_ino != staging_status.st_ino
+        ):
+            raise StorageError()
+
+    @staticmethod
+    def _remove_if_same_file(
+        parent_descriptor: int,
+        leaf_name: str,
+        descriptor: int,
+    ) -> None:
+        try:
+            leaf_status = os.stat(
+                leaf_name,
+                dir_fd=parent_descriptor,
+                follow_symlinks=False,
+            )
+            descriptor_status = os.fstat(descriptor)
+            if (
+                leaf_status.st_dev == descriptor_status.st_dev
+                and leaf_status.st_ino == descriptor_status.st_ino
+            ):
+                os.unlink(leaf_name, dir_fd=parent_descriptor)
+                os.fsync(parent_descriptor)
+        except OSError:
+            pass
 
     @staticmethod
     def _leaf_exists(parent_descriptor: int, leaf_name: str) -> bool:
@@ -512,6 +705,12 @@ class SQLiteRepository:
         return Decimal(value) / Decimal(1000)
 
     def create_meal(self, draft: MealDraft, *, idempotency_key: str) -> tuple[Meal, bool]:
+        result, replayed = self.create_meal_mutation(draft, idempotency_key=idempotency_key)
+        return result.meal, replayed
+
+    def create_meal_mutation(
+        self, draft: MealDraft, *, idempotency_key: str
+    ) -> tuple[MealWriteResult, bool]:
         fingerprint = creation_fingerprint(draft, idempotency_key)
         key = idempotency_key.strip()
         try:
@@ -524,13 +723,21 @@ class SQLiteRepository:
                     raise IdempotencyConflict(key)
                 meal = self._meal_from_row(existing)
                 self.connection.execute("COMMIT")
-                return meal, True
+                return MealWriteResult(meal), True
 
-            meal_time = normalize_meal_time(
+            current_instant = self._current_instant()
+            time_result = normalize_meal_time(
                 draft.local_date,
                 draft.local_time,
                 self.profile().timezone,
-            ).value
+                now=current_instant,
+            )
+            meal_time = time_result.value
+            validate_not_future(
+                meal_time.local_date,
+                meal_time.timezone,
+                current_instant,
+            )
             meal_id = str(uuid4())
             changed_at = self._now()
             self.connection.execute(
@@ -601,7 +808,7 @@ class SQLiteRepository:
                 (meal_id, snapshot_json, changed_at),
             )
             self.connection.execute("COMMIT")
-            return meal, False
+            return MealWriteResult(meal, time_result.warnings), False
         except IdempotencyConflict:
             self._rollback_if_needed()
             raise
@@ -617,6 +824,10 @@ class SQLiteRepository:
             self.connection.execute("ROLLBACK")
 
     def get_meal(self, meal_id: str, *, include_deleted: bool = False) -> Meal:
+        with self.read_snapshot():
+            return self._get_meal_in_snapshot(meal_id, include_deleted=include_deleted)
+
+    def _get_meal_in_snapshot(self, meal_id: str, *, include_deleted: bool) -> Meal:
         sql = "SELECT * FROM meals WHERE id = ?"
         if not include_deleted:
             sql += " AND deleted_at IS NULL"
@@ -629,6 +840,10 @@ class SQLiteRepository:
         return self._meal_from_row(row)
 
     def list_meals(self, filters: MealFilter) -> Page[Meal]:
+        with self.read_snapshot():
+            return self._list_meals_in_snapshot(filters)
+
+    def _list_meals_in_snapshot(self, filters: MealFilter) -> Page[Meal]:
         clauses: list[str] = []
         parameters: list[object] = []
         if not filters.include_deleted:
@@ -714,6 +929,11 @@ class SQLiteRepository:
             raise RevisionConflict(expected_revision, meal.revision)
 
     def update_meal(self, meal_id: str, expected_revision: int, patch: MealPatch) -> Meal:
+        return self.update_meal_mutation(meal_id, expected_revision, patch).meal
+
+    def update_meal_mutation(
+        self, meal_id: str, expected_revision: int, patch: MealPatch
+    ) -> MealWriteResult:
         self._validate_expected_revision(expected_revision)
         try:
             self.connection.execute("BEGIN IMMEDIATE")
@@ -723,9 +943,15 @@ class SQLiteRepository:
                 raise ValidationError("Deleted meals cannot be updated.")
 
             draft = patch.merge(current)
-            meal_time = normalize_meal_time(
-                draft.local_date, draft.local_time, current.timezone
-            ).value
+            current_instant = self._current_instant()
+            time_result = normalize_meal_time(
+                draft.local_date,
+                draft.local_time,
+                current.timezone,
+                now=current_instant,
+            )
+            meal_time = time_result.value
+            validate_not_future(meal_time.local_date, current.timezone, current_instant)
             changed_at = self._now()
             revision = current.revision + 1
             self.connection.execute(
@@ -761,7 +987,7 @@ class SQLiteRepository:
             updated = self._current_meal_for_mutation(meal_id)
             self._insert_revision(updated, RevisionAction.UPDATED, changed_at)
             self.connection.execute("COMMIT")
-            return updated
+            return MealWriteResult(updated, time_result.warnings)
         except sqlite3.Error as error:
             self._rollback_if_needed()
             raise StorageError() from error

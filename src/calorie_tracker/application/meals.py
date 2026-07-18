@@ -1,10 +1,10 @@
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from calorie_tracker.domain.calculations import ItemAudit, item_audit
 from calorie_tracker.domain.models import Meal, MealDraft, MealPatch, decimal_to_json_number
-from calorie_tracker.domain.time import normalize_meal_time
 from calorie_tracker.ports.repository import MealFilter, Page, Repository, RevisionRecord
 
 _IDEMPOTENT_REPLAY_WARNING = "Idempotent replay returned the existing meal."
@@ -31,19 +31,28 @@ class LogMealResult:
     warnings: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class MealMutationResult:
+    meal: Meal
+    audit: ItemAudit
+    warnings: tuple[str, ...]
+
+    def __getattr__(self, name: str) -> Any:
+        """Delegate legacy meal attribute access while exposing mutation metadata."""
+        return getattr(self.meal, name)
+
+
 class MealService:
     def __init__(self, repository: Repository) -> None:
         self._repository = repository
 
     def log_meal(self, idempotency_key: str, draft: MealDraft) -> LogMealResult:
-        time_result = normalize_meal_time(
-            draft.local_date,
-            draft.local_time,
-            self._repository.profile().timezone,
+        write_result, replayed = self._repository.create_meal_mutation(
+            draft, idempotency_key=idempotency_key
         )
-        meal, replayed = self._repository.create_meal(draft, idempotency_key=idempotency_key)
+        meal = write_result.meal
         audit = item_audit(meal)
-        warnings = time_result.warnings + audit.warnings
+        warnings = write_result.warnings + audit.warnings
         if replayed:
             warnings += (_IDEMPOTENT_REPLAY_WARNING,)
         return LogMealResult(
@@ -60,8 +69,16 @@ class MealService:
     def list_meals(self, filters: MealFilter) -> Page[Meal]:
         return self._repository.list_meals(filters)
 
-    def update_meal(self, meal_id: str, expected_revision: int, patch: MealPatch) -> Meal:
-        return self._repository.update_meal(meal_id, expected_revision, patch)
+    def update_meal(
+        self, meal_id: str, expected_revision: int, patch: MealPatch
+    ) -> MealMutationResult:
+        write_result = self._repository.update_meal_mutation(meal_id, expected_revision, patch)
+        audit = item_audit(write_result.meal)
+        return MealMutationResult(
+            meal=write_result.meal,
+            audit=audit,
+            warnings=write_result.warnings + audit.warnings,
+        )
 
     def delete_meal(self, meal_id: str, expected_revision: int) -> Meal:
         return self._repository.delete_meal(meal_id, expected_revision)
@@ -78,18 +95,21 @@ class MealService:
         calories = 0
         protein = Decimal("0.0")
         cursor: str | None = None
-        while True:
-            page = self._repository.list_meals(
-                MealFilter(
-                    start_date=local_date,
-                    end_date=local_date,
-                    limit=200,
-                    cursor=cursor,
+        with self._repository.read_snapshot():
+            while True:
+                page = self._repository.list_meals(
+                    MealFilter(
+                        start_date=local_date,
+                        end_date=local_date,
+                        limit=200,
+                        cursor=cursor,
+                    )
                 )
-            )
-            calories += sum(meal.estimated_total_calories for meal in page.items)
-            protein += sum((meal.estimated_total_protein_g for meal in page.items), Decimal("0.0"))
-            if page.next_cursor is None:
-                break
-            cursor = page.next_cursor
+                calories += sum(meal.estimated_total_calories for meal in page.items)
+                protein += sum(
+                    (meal.estimated_total_protein_g for meal in page.items), Decimal("0.0")
+                )
+                if page.next_cursor is None:
+                    break
+                cursor = page.next_cursor
         return NutritionTotals(calories, protein)

@@ -121,7 +121,7 @@ class MealItemDraft:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _required_text(self.name, "Item name"))
-        object.__setattr__(self, "quantity", _freeform_text(self.quantity, "Item quantity"))
+        object.__setattr__(self, "quantity", _required_text(self.quantity, "Item quantity"))
         object.__setattr__(
             self,
             "estimated_calories",
@@ -216,7 +216,7 @@ class MealItem:
         if type(self.position) is not int or self.position < 0:
             raise ValidationError("Item position must be a non-negative integer.")
         object.__setattr__(self, "name", _required_text(self.name, "Item name"))
-        object.__setattr__(self, "quantity", _freeform_text(self.quantity, "Item quantity"))
+        object.__setattr__(self, "quantity", _required_text(self.quantity, "Item quantity"))
         object.__setattr__(
             self,
             "estimated_calories",

@@ -4,6 +4,7 @@ import shutil
 import site
 import subprocess
 import sys
+import tarfile
 import tempfile
 import venv
 import zipfile
@@ -89,6 +90,45 @@ def test_wheel_contains_sql_migrations(wheel_path: Path) -> None:
     with zipfile.ZipFile(wheel_path) as wheel:
         members = set(wheel.namelist())
     assert "calorie_tracker/adapters/migrations/001_initial.sql" in members
+
+
+@pytest.fixture(scope="session")
+def sdist_path() -> Path:
+    result = _run(
+        sys.executable,
+        "-m",
+        "build",
+        "--no-isolation",
+        "--sdist",
+        "--outdir",
+        ROOT / "dist",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    sdists = list((ROOT / "dist").glob("calorie_tracker_mcp-*.tar.gz"))
+    assert len(sdists) == 1
+    return sdists[0]
+
+
+def test_sdist_contains_fedora_operations_and_mcp_example(sdist_path: Path) -> None:
+    with tarfile.open(sdist_path, "r:gz") as archive:
+        members = {Path(name).as_posix() for name in archive.getnames()}
+
+    required_suffixes = {
+        "scripts/install-fedora.sh",
+        "scripts/uninstall-fedora.sh",
+        "scripts/safe_managed.py",
+        "docs/examples/mcp-config.json",
+    }
+    for suffix in required_suffixes:
+        assert any(member.endswith(suffix) for member in members), suffix
+
+
+def test_readme_release_commands_reference_assets_shipped_in_sdist(sdist_path: Path) -> None:
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "./scripts/install-fedora.sh" in text
+    assert "./scripts/uninstall-fedora.sh" in text
+    assert "quantity" in text.lower()
+    assert "future" in text.lower()
 
 
 def test_wheel_installs_package_and_both_console_scripts(installed_wheel: Path) -> None:

@@ -356,16 +356,14 @@ def list_meals(
 def update_meal(
     meal_id: str, expected_revision: PositiveRevision, patch: MealPatchRequest
 ) -> Envelope:
-    return _execute(
-        lambda services: success(
-            {
-                "meal": services.meals.update_meal(
-                    meal_id, expected_revision, patch.to_domain()
-                ).to_dict()
-            }
-        ),
-        sensitive_values=_patch_input_secrets(patch),
-    )
+    def operation(services: ServiceContainer) -> Envelope:
+        result = services.meals.update_meal(meal_id, expected_revision, patch.to_domain())
+        return success(
+            {"meal": result.meal.to_dict(), "audit": result.audit.to_dict()},
+            result.warnings,
+        )
+
+    return _execute(operation, sensitive_values=_patch_input_secrets(patch))
 
 
 @_tool(

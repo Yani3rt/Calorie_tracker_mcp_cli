@@ -1,3 +1,4 @@
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -91,6 +92,12 @@ class SummaryAggregateRows:
 
 
 @dataclass(frozen=True, slots=True)
+class MealWriteResult:
+    meal: Meal
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class DatabaseDiagnostics:
     database_path: Path
     database_mode: int
@@ -110,6 +117,14 @@ class DatabaseDiagnostics:
 
 
 class Repository(Protocol):
+    def read_snapshot(self) -> AbstractContextManager[None]: ...
+
+    def assert_export_destination_safe(
+        self, output_path: Path, parent_descriptor: int, leaf_name: str
+    ) -> None: ...
+
+    def assert_export_descriptor_safe(self, descriptor: int) -> None: ...
+
     def profile(self) -> Profile: ...
 
     def set_timezone(self, timezone: str) -> Profile: ...
@@ -126,11 +141,19 @@ class Repository(Protocol):
 
     def backup_database(self, output_path: Path, *, overwrite: bool) -> str: ...
 
+    def create_meal_mutation(
+        self, draft: MealDraft, *, idempotency_key: str
+    ) -> tuple[MealWriteResult, bool]: ...
+
     def create_meal(self, draft: MealDraft, *, idempotency_key: str) -> tuple[Meal, bool]: ...
 
     def get_meal(self, meal_id: str, *, include_deleted: bool = False) -> Meal: ...
 
     def list_meals(self, filters: MealFilter) -> Page[Meal]: ...
+
+    def update_meal_mutation(
+        self, meal_id: str, expected_revision: int, patch: MealPatch
+    ) -> MealWriteResult: ...
 
     def update_meal(self, meal_id: str, expected_revision: int, patch: MealPatch) -> Meal: ...
 

@@ -135,6 +135,35 @@ def test_tool_request_contract_rejects_unknown_fields(tmp_path: Path) -> None:
     assert result.structuredContent["error"]["code"] == "validation_error"
 
 
+@pytest.mark.parametrize("item", [{"name": "Rice"}, {"name": "Rice", "quantity": "   "}])
+def test_mcp_rejects_missing_or_blank_item_quantity_as_validation(
+    tmp_path: Path, item: dict[str, str]
+) -> None:
+    result = call_tool(
+        tmp_path / "quantity.db",
+        "log_meal",
+        {
+            "idempotency_key": "quantity-contract",
+            "local_date": "2026-07-17",
+            "meal_type": "lunch",
+            "items": [
+                {
+                    **item,
+                    "estimated_calories": 100,
+                    "estimated_protein_g": 2,
+                    "confidence": "medium",
+                }
+            ],
+            "estimated_total_calories": 100,
+            "estimated_total_protein_g": 2,
+            "confidence": "medium",
+            "raw_text": "Rice",
+        },
+    )
+    assert result.structuredContent is not None
+    assert result.structuredContent["error"]["code"] == "validation_error"
+
+
 @pytest.mark.parametrize(
     ("case", "tool_name", "arguments"),
     [

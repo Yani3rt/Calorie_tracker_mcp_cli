@@ -107,3 +107,47 @@ def test_delete_restore_and_export_match_cli(tmp_path: Path) -> None:
     export_mcp = envelope(call_tool(mcp_db, "export_meals", {"format": "csv"}))
     for field in ("format", "row_count", "output_path"):
         assert export_mcp["data"]["export"][field] == export_cli["data"]["export"][field]  # type: ignore[index]
+
+
+def test_update_audit_and_warnings_match_between_cli_and_mcp(tmp_path: Path) -> None:
+    cli_db = tmp_path / "cli.db"
+    mcp_db = tmp_path / "mcp.db"
+    payload = meal_payload("update-warning-parity")
+    cli_created = cli(cli_db, "meal", "add", "--input-json", json.dumps(payload))
+    mcp_created = envelope(call_tool(mcp_db, "log_meal", payload))
+    cli_id = cli_created["data"]["meal"]["id"]  # type: ignore[index]
+    mcp_id = mcp_created["data"]["meal"]["id"]  # type: ignore[index]
+    patch = {
+        "local_date": "2025-11-02",
+        "local_time": "01:30:00",
+        "items": [
+            {
+                "name": "Rice",
+                "quantity": "1 spoon",
+                "estimated_calories": 1,
+                "estimated_protein_g": 1,
+                "confidence": "low",
+            }
+        ],
+    }
+
+    updated_cli = cli(
+        cli_db,
+        "meal",
+        "update",
+        str(cli_id),
+        "--expected-revision",
+        "1",
+        "--input-json",
+        json.dumps(patch),
+    )
+    updated_mcp = envelope(
+        call_tool(
+            mcp_db,
+            "update_meal",
+            {"meal_id": mcp_id, "expected_revision": 1, "patch": patch},
+        )
+    )
+
+    assert updated_mcp["warnings"] == updated_cli["warnings"]
+    assert updated_mcp["data"]["audit"] == updated_cli["data"]["audit"]  # type: ignore[index]

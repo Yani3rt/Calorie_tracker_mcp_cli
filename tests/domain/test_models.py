@@ -133,3 +133,16 @@ def test_empty_idempotency_key_and_non_positive_goal_raise_validation_error() ->
         make_meal(idempotency_key=" ")
     with pytest.raises(ValidationError, match="calorie target"):
         Goal(date(2026, 7, 17), 0, Decimal("100"), datetime.now(UTC))
+
+
+@pytest.mark.parametrize("quantity", ["", "   "])
+def test_item_quantity_is_required_at_the_domain_boundary(quantity: str) -> None:
+    with pytest.raises(ValidationError, match="quantity.*required"):
+        MealItemDraft(
+            name="Rice",
+            quantity=quantity,
+            estimated_calories=100,
+            estimated_protein_g=Decimal("2.0"),
+            confidence=Confidence.MEDIUM,
+            notes=None,
+        )

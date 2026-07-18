@@ -90,11 +90,16 @@ Complex JSON may instead come from a file with `--input meal.json` or standard i
 `--input -`. The external agent supplies all calorie and protein estimates; meal totals remain
 authoritative even when item estimates are included.
 
+Each item requires a nonblank free-form `quantity` such as `1 bowl`, `2 large`, or
+`about 200 g`. Missing or blank quantities are rejected as `validation_error` before storage.
+
 ## Past dates
 
 Meals may be recorded for current or past dates. Supply `local_date`; `local_time` is optional so
 historical entries do not invent precision. Dates are bucketed in the profile timezone. Impossible
 DST local times are rejected, while ambiguous times are retained with a warning.
+Future meal dates are rejected using the current date in that profile's timezone. Retrying an
+already-created idempotent request still returns its original meal after timezone changes.
 
 ## Idempotency
 
@@ -116,6 +121,8 @@ provide it explicitly:
 
 A stale value returns `revision_conflict`. Deletes are recoverable and each mutation stores an
 immutable history snapshot.
+Successful updates return the updated `meal`, an item-total `audit`, and warnings for ambiguous DST
+times or material differences between authoritative meal totals and item subtotals.
 
 ## Goals
 

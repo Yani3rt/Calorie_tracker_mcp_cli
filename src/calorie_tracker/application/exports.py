@@ -75,6 +75,11 @@ class ExportService:
             return ExportResult(normalized_format, len(page.items), content, None)
 
         with secure_parent(output_path, operation="Export") as secured:
+            self._repository.assert_export_destination_safe(
+                secured.absolute_path,
+                secured.descriptor,
+                secured.leaf_name,
+            )
             self._write_private(
                 secured.descriptor,
                 secured.leaf_name,
@@ -131,8 +136,8 @@ class ExportService:
             )
         return output.getvalue()
 
-    @staticmethod
     def _write_private(
+        self,
         parent_descriptor: int,
         leaf_name: str,
         content: str,
@@ -140,7 +145,8 @@ class ExportService:
         overwrite: bool,
     ) -> None:
         flags = os.O_WRONLY | os.O_CREAT
-        flags |= os.O_TRUNC if overwrite else os.O_EXCL
+        if not overwrite:
+            flags |= os.O_EXCL
         flags |= getattr(os, "O_NOFOLLOW", 0)
         descriptor: int | None = None
         try:
@@ -150,6 +156,9 @@ class ExportService:
                 0o600,
                 dir_fd=parent_descriptor,
             )
+            if overwrite:
+                self._repository.assert_export_descriptor_safe(descriptor)
+                os.ftruncate(descriptor, 0)
             os.fchmod(descriptor, 0o600)
             with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as file:
                 descriptor = None

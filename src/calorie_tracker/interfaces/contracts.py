@@ -3,7 +3,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from calorie_tracker.domain.models import (
     Confidence,
@@ -21,11 +21,18 @@ class StrictRequest(BaseModel):
 
 class MealItemRequest(StrictRequest):
     name: str
-    quantity: str = ""
+    quantity: str
     estimated_calories: int = Field(strict=True, ge=0)
     estimated_protein_g: Decimal = Field(ge=0)
     confidence: Confidence
     notes: str | None = None
+
+    @field_validator("quantity")
+    @classmethod
+    def quantity_is_nonblank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("quantity is required")
+        return value
 
     def to_domain(self) -> MealItemDraft:
         return MealItemDraft(

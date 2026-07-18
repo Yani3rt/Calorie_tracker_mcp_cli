@@ -367,8 +367,19 @@ def _dispatch_meal(
         return success({"meal": meal.to_dict()}), "meal-get"
     if command == "update":
         patch_request = MealPatchRequest.model_validate(_read_json_input(namespace))
-        meal = service.update_meal(meal_id, namespace.expected_revision, patch_request.to_domain())
-        return success({"meal": meal.to_dict()}), "meal-update"
+        mutation_result = service.update_meal(
+            meal_id, namespace.expected_revision, patch_request.to_domain()
+        )
+        return (
+            success(
+                {
+                    "meal": mutation_result.meal.to_dict(),
+                    "audit": mutation_result.audit.to_dict(),
+                },
+                mutation_result.warnings,
+            ),
+            "meal-update",
+        )
     if command == "delete":
         meal = service.delete_meal(meal_id, namespace.expected_revision)
         return success({"meal": meal.to_dict()}), "meal-delete"

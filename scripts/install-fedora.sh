@@ -37,14 +37,18 @@ if [[ "$data_root" != /* ]]; then
   printf 'Error: XDG_DATA_HOME must be an absolute path.\n' >&2
   exit 2
 fi
-data_dir="${data_root%/}/calorie-tracker"
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+helper="$script_dir/safe_managed.py"
+data_dir=$(python3 "$helper" prepare "$data_root")
 venv_dir="$data_dir/venv"
 
-install -d -m 0700 -- "$data_dir"
+python3 "$helper" verify "$data_root" >/dev/null
 printf 'Creating managed virtual environment: %s\n' "$venv_dir"
 python3 -m venv "$venv_dir"
+python3 "$helper" verify "$data_root" >/dev/null
 printf 'Installing supplied wheel: %s\n' "$wheel_path"
 "$venv_dir/bin/pip" install "$wheel_path"
+python3 "$helper" verify "$data_root" >/dev/null
 
 cli_path="$venv_dir/bin/calorie-tracker"
 mcp_path="$venv_dir/bin/calorie-tracker-mcp"

@@ -129,6 +129,10 @@ class SummaryService:
 
     def get_summary(self, start_date: date, end_date: date) -> PeriodSummary:
         self._validate_range(start_date, end_date)
+        with self._repository.read_snapshot():
+            return self._summary_in_snapshot(start_date, end_date)
+
+    def _summary_in_snapshot(self, start_date: date, end_date: date) -> PeriodSummary:
         aggregates = self._repository.summary_aggregates(start_date, end_date)
         daily_rows = {row.local_date: row for row in aggregates.daily}
         meal_type_rows = {

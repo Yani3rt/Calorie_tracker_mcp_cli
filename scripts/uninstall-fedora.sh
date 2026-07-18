@@ -27,27 +27,27 @@ if [[ "$data_root" != /* || "$data_root" == *"/../"* || "$data_root" == */.. ]];
   exit 2
 fi
 
-if [[ -d "$data_root" ]]; then
-  data_root=$(cd -- "$data_root" && pwd -P)
-fi
 data_dir="${data_root%/}/calorie-tracker"
 if [[ "$data_dir" == "/calorie-tracker" || "$data_dir" == "/" ]]; then
   printf 'Error: refusing unsafe data directory: %s\n' "$data_dir" >&2
   exit 2
 fi
-venv_dir="$data_dir/venv"
-
-if [[ -e "$venv_dir" || -L "$venv_dir" ]]; then
-  printf 'Removing managed virtual environment: %s\n' "$venv_dir"
-  rm -rf -- "$venv_dir"
-else
-  printf 'Managed virtual environment is already absent: %s\n' "$venv_dir"
-fi
-
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+helper="$script_dir/safe_managed.py"
+helper_args=(remove "$data_root")
 if [[ "$delete_data" == true ]]; then
+  helper_args+=(--delete-data)
   printf 'Deleting data directory: %s\n' "$data_dir"
-  rm -rf -- "$data_dir"
 else
+  printf 'Removing managed virtual environment: %s\n' "$data_dir/venv"
+fi
+removal_output=$(python3 "$helper" "${helper_args[@]}")
+removal_status=$(printf '%s\n' "$removal_output" | sed -n '1p')
+
+if [[ "$delete_data" == false ]]; then
+  if [[ "$removal_status" == "absent" ]]; then
+    printf 'Managed virtual environment is already absent: %s\n' "$data_dir/venv"
+  fi
   printf 'Profile data preserved at: %s\n' "$data_dir"
   printf 'Run this script with --delete-data only if you intend to remove that exact path.\n'
 fi
