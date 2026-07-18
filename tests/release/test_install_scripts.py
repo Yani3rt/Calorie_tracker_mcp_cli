@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,7 @@ INSTALLER = ROOT / "scripts" / "install-fedora.sh"
 UNINSTALLER = ROOT / "scripts" / "uninstall-fedora.sh"
 README = ROOT / "README.md"
 MCP_CONFIG = ROOT / "docs" / "examples" / "mcp-config.json"
+FEDORA_SMOKE = ROOT / "tests" / "release" / "test_fedora_smoke.sh"
 
 
 def _run(script: Path, *args: str | Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -77,6 +79,63 @@ def test_fedora_scripts_are_strict_unprivileged_and_do_not_edit_shell_files() ->
         assert "sudo" not in text
         assert ".bashrc" not in text
         assert ".zshrc" not in text
+
+
+def test_fedora_smoke_uses_only_a_fresh_wheel_environment() -> None:
+    text = FEDORA_SMOKE.read_text(encoding="utf-8")
+
+    assert "$ROOT/.venv" not in text
+    assert "pytest" not in text
+    assert "tests/interfaces" not in text
+    assert '"$venv_dir/bin/pip" install "$wheel_path"' in text
+    assert '"$venv_dir/bin/calorie-tracker"' in text
+    assert '"$venv_dir/bin/calorie-tracker-mcp"' in text
+    assert "calorie_tracker.__file__" in text
+    assert "site.getsitepackages()" in text
+    assert "repo_src" in text
+
+
+def _copied_smoke_project(tmp_path: Path) -> tuple[Path, Path]:
+    project = tmp_path / "release project with spaces"
+    smoke = project / "tests" / "release" / FEDORA_SMOKE.name
+    smoke.parent.mkdir(parents=True)
+    shutil.copy2(FEDORA_SMOKE, smoke)
+    (project / "dist").mkdir()
+    return project, smoke
+
+
+def test_fedora_smoke_rejects_missing_default_wheel(tmp_path: Path) -> None:
+    project, smoke = _copied_smoke_project(tmp_path)
+
+    result = subprocess.run(
+        ["bash", str(smoke)],
+        cwd=project,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "Expected exactly one wheel in" in result.stderr
+    assert "found 0" in result.stderr
+
+
+def test_fedora_smoke_rejects_ambiguous_default_wheels(tmp_path: Path) -> None:
+    project, smoke = _copied_smoke_project(tmp_path)
+    for version in ("0.1.0", "0.2.0"):
+        (project / "dist" / f"calorie_tracker_mcp-{version}-py3-none-any.whl").touch()
+
+    result = subprocess.run(
+        ["bash", str(smoke)],
+        cwd=project,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "Expected exactly one wheel in" in result.stderr
+    assert "found 2" in result.stderr
 
 
 def test_installer_requires_python_312_before_creating_a_venv(
