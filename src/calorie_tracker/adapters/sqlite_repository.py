@@ -769,7 +769,7 @@ class SQLiteRepository:
         return Decimal(value) / Decimal(1000)
 
     @classmethod
-    def _optional_grams_from_milligrams(cls, value: object) -> Decimal | None:
+    def _optional_grams_from_milligrams(cls, value: int | None) -> Decimal | None:
         return None if value is None else cls._grams_from_milligrams(int(value))
 
     def create_meal(self, draft: MealDraft, *, idempotency_key: str) -> tuple[Meal, bool]:
