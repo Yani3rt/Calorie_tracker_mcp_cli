@@ -131,6 +131,91 @@ def test_cli_export_rejects_database_alias_without_changing_database_bytes(
         assert connection.execute("SELECT COUNT(*) FROM meals").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+@pytest.mark.parametrize("use_hardlink_alias", [False, True], ids=["direct", "hardlink"])
+def test_backup_rejects_all_live_sqlite_storage_destinations(
+    tmp_path: Path,
+    suffix: str,
+    use_hardlink_alias: bool,
+) -> None:
+    database = tmp_path / "calories.db"
+    repository = SQLiteRepository.open(Settings(database, "UTC"))
+    repository.create_meal(_draft(), idempotency_key=f"protected-backup-{suffix}")
+    protected = Path(f"{database}{suffix}")
+    if suffix == "-journal":
+        repository.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        repository.connection.execute("PRAGMA journal_mode = DELETE")
+        database_before = database.read_bytes()
+        repository.connection.execute("BEGIN IMMEDIATE")
+        repository.connection.execute(
+            "UPDATE profile_settings SET timezone = ?",
+            ("Etc/UTC",),
+        )
+    else:
+        database_before = database.read_bytes()
+    assert protected.exists()
+    output = protected
+    if use_hardlink_alias:
+        output = tmp_path / f"alias-{suffix.removeprefix('-') or 'database'}.db"
+        os.link(protected, output)
+
+    if suffix == "-journal":
+        with pytest.raises(ValidationError, match="database|SQLite"):
+            repository.backup_database(output, overwrite=True)
+        repository.connection.execute("ROLLBACK")
+    else:
+        completed = subprocess.run(
+            [
+                str(CLI),
+                "--db",
+                str(database),
+                "db",
+                "backup",
+                str(output),
+                "--overwrite",
+            ],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+        assert completed.returncode == 2
+        assert json.loads(completed.stdout)["error"]["code"] == "validation_error"
+    assert database.read_bytes() == database_before
+    assert repository.connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert repository.connection.execute("SELECT COUNT(*) FROM meals").fetchone()[0] == 1
+    with sqlite3.connect(database) as reader:
+        assert reader.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert reader.execute("SELECT COUNT(*) FROM meals").fetchone()[0] == 1
+
+
+def test_backup_rechecks_sidecar_alias_immediately_before_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "calories.db"
+    repository = SQLiteRepository.open(Settings(database, "UTC"))
+    repository.create_meal(_draft(), idempotency_key="backup-sidecar-publication-race")
+    wal = Path(f"{database}-wal")
+    assert wal.exists()
+    output = tmp_path / "backup.db"
+    original_verify = repository._verify_reserved_file
+
+    def create_protected_alias_after_staging(*args, **kwargs) -> None:
+        original_verify(*args, **kwargs)
+        os.link(wal, output)
+
+    monkeypatch.setattr(repository, "_verify_reserved_file", create_protected_alias_after_staging)
+
+    with pytest.raises(ValidationError, match="database|SQLite"):
+        repository.backup_database(output, overwrite=True)
+
+    assert os.path.samefile(output, wal)
+    assert repository.connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    with sqlite3.connect(database) as reader:
+        assert reader.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert reader.execute("SELECT COUNT(*) FROM meals").fetchone()[0] == 1
+
+
 def test_backup_fails_if_public_parent_is_replaced_during_sqlite_backup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

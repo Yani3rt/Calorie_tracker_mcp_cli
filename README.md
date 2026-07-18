@@ -182,8 +182,12 @@ before deleting it:
 ./scripts/uninstall-fedora.sh --delete-data
 ```
 
-Back up first. `--delete-data` removes the entire configured
-`${XDG_DATA_HOME:-$HOME/.local/share}/calorie-tracker` directory, including every profile.
+Back up first. `--delete-data` removes the configured
+`${XDG_DATA_HOME:-$HOME/.local/share}/calorie-tracker` path and securely erases every profile
+through its pinned directory descriptor. To guarantee that a concurrent path replacement can
+never cause an unrelated directory to be removed, the operation intentionally retains one empty,
+private `0700` directory named `.calorie-tracker-deleted-*` under the same XDG data root. Future
+installs and removals ignore these data-free tombstones.
 
 ## Privacy
 

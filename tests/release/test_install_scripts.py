@@ -367,6 +367,52 @@ def test_delete_data_final_leaf_swap_preserves_replacement_directory(
     assert (status.st_dev, status.st_ino) == replacement_identity
 
 
+def test_delete_data_never_removes_a_replacement_at_the_private_tombstone_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+
+    helper_path = ROOT / "scripts" / "safe_managed.py"
+    spec = importlib.util.spec_from_file_location("safe_managed_tombstone_swap", helper_path)
+    assert spec is not None and spec.loader is not None
+    helper = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "safe_managed_tombstone_swap", helper)
+    spec.loader.exec_module(helper)
+
+    data_root = tmp_path / "xdg"
+    managed = data_root / "calorie-tracker"
+    managed.mkdir(parents=True)
+    (managed / "private.db").write_text("private data", encoding="utf-8")
+    displaced = tmp_path / "displaced-empty-tombstone"
+    original_remove = helper._remove_tree_contents
+    replacement: Path | None = None
+    replacement_identity: tuple[int, int] | None = None
+
+    def swap_tombstone_after_secure_erasure(directory_fd: int) -> None:
+        nonlocal replacement, replacement_identity
+        original_remove(directory_fd)
+        tombstones = list(data_root.glob(".calorie-tracker-deleted-*"))
+        assert len(tombstones) == 1
+        tombstones[0].rename(displaced)
+        replacement = tombstones[0]
+        replacement.mkdir(mode=0o700)
+        status = replacement.stat()
+        replacement_identity = (status.st_dev, status.st_ino)
+
+    monkeypatch.setattr(helper, "_remove_tree_contents", swap_tombstone_after_secure_erasure)
+
+    result = helper.remove_managed(data_root, delete_data=True)
+
+    assert result.existed is True
+    assert not managed.exists()
+    assert replacement is not None and replacement.is_dir()
+    assert replacement_identity is not None
+    status = replacement.stat()
+    assert (status.st_dev, status.st_ino) == replacement_identity
+    assert displaced.is_dir()
+    assert not any(displaced.iterdir())
+
+
 def test_uninstall_preserves_profile_data_by_default(
     fake_python: tuple[dict[str, str], Path],
 ) -> None:
@@ -399,6 +445,20 @@ def test_delete_data_prints_exact_path_then_removes_only_managed_directory(
     assert f"Deleting data directory: {managed}" in result.stdout
     assert not managed.exists()
     assert sibling.read_text(encoding="utf-8") == "safe"
+    tombstones = list(data_home.glob(".calorie-tracker-deleted-*"))
+    assert len(tombstones) == 1
+    assert tombstones[0].stat().st_mode & 0o777 == 0o700
+    assert not any(tombstones[0].iterdir())
+
+    wheel = data_home / "package.whl"
+    wheel.touch()
+    install = _run(INSTALLER, wheel, env=env)
+    assert install.returncode == 0, install.stdout + install.stderr
+    assert tombstones[0].is_dir()
+    assert (managed / "venv").is_dir()
+    uninstall = _run(UNINSTALLER, env=env)
+    assert uninstall.returncode == 0, uninstall.stdout + uninstall.stderr
+    assert tombstones[0].is_dir()
 
 
 @pytest.mark.parametrize("argument", ["--force", "--delete-data=yes", "unexpected"])

@@ -109,8 +109,6 @@ def verify_managed(data_root: Path) -> Path:
 
 def remove_managed(data_root: Path, *, delete_data: bool) -> RemovalResult:
     logical = _logical_managed_path(data_root)
-    quarantine_name: str | None = None
-    quarantined_identity: tuple[int, int] | None = None
     try:
         root_fd = _open_absolute_directory(data_root, create=False)
     except FileNotFoundError:
@@ -123,13 +121,12 @@ def remove_managed(data_root: Path, *, delete_data: bool) -> RemovalResult:
         try:
             _verify_containment(data_root, root_fd, managed_fd)
             if delete_data:
-                quarantine_name, quarantined_identity = _quarantine_managed(
-                    data_root,
-                    root_fd,
-                    managed_fd,
-                )
+                _quarantine_managed(data_root, root_fd, managed_fd)
                 try:
+                    os.fchmod(managed_fd, 0o700)
                     _remove_tree_contents(managed_fd)
+                    os.fchmod(managed_fd, 0o700)
+                    os.fsync(managed_fd)
                 except OSError:
                     raise UnsafeManagedPathError(
                         "managed path changed during the operation"
@@ -140,12 +137,6 @@ def remove_managed(data_root: Path, *, delete_data: bool) -> RemovalResult:
                 _verify_pinned_binding(data_root, root_fd, managed_fd)
         finally:
             os.close(managed_fd)
-        if delete_data:
-            assert quarantine_name is not None
-            assert quarantined_identity is not None
-            _require_entry_identity(root_fd, quarantine_name, quarantined_identity)
-            os.rmdir(quarantine_name, dir_fd=root_fd)
-            os.fsync(root_fd)
     finally:
         os.close(root_fd)
     return RemovalResult(logical, True)
@@ -267,9 +258,9 @@ def _quarantine_managed(
     data_root: Path,
     root_fd: int,
     managed_fd: int,
-) -> tuple[str, tuple[int, int]]:
+) -> None:
     _verify_pinned_binding(data_root, root_fd, managed_fd)
-    quarantine_name = f".calorie-tracker-delete-{uuid4().hex}"
+    quarantine_name = f".calorie-tracker-deleted-{uuid4().hex}"
     os.rename(
         "calorie-tracker",
         quarantine_name,
@@ -290,7 +281,7 @@ def _quarantine_managed(
                     dst_dir_fd=root_fd,
                 )
         raise UnsafeManagedPathError("managed path changed during the operation") from None
-    return quarantine_name, expected_identity
+    os.fsync(root_fd)
 
 
 def _entry_exists(parent_fd: int, name: str) -> bool:

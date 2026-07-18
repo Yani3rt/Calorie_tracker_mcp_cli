@@ -165,12 +165,29 @@ class SQLiteRepository:
         parent_descriptor: int,
         leaf_name: str,
     ) -> None:
+        self._assert_protected_storage_destination_safe(
+            output_path,
+            parent_descriptor,
+            leaf_name,
+            operation="Export",
+        )
+
+    def _assert_protected_storage_destination_safe(
+        self,
+        output_path: Path,
+        parent_descriptor: int,
+        leaf_name: str,
+        *,
+        operation: str,
+    ) -> None:
         database_path = Path(os.path.abspath(os.fspath(self._settings.db_path.expanduser())))
         protected_paths = tuple(
             Path(f"{database_path}{suffix}") for suffix in ("", "-wal", "-shm", "-journal")
         )
         if output_path in protected_paths:
-            raise ValidationError("Export path must differ from the SQLite database and sidecars.")
+            raise ValidationError(
+                f"{operation} path must differ from the SQLite database and sidecars."
+            )
 
         try:
             destination_status = os.stat(
@@ -182,7 +199,9 @@ class SQLiteRepository:
             return
         protected_identities = self._protected_storage_identities(protected_paths)
         if (destination_status.st_dev, destination_status.st_ino) in protected_identities:
-            raise ValidationError("Export path must differ from the SQLite database and sidecars.")
+            raise ValidationError(
+                f"{operation} path must differ from the SQLite database and sidecars."
+            )
 
     def assert_export_descriptor_safe(self, descriptor: int) -> None:
         database_path = Path(os.path.abspath(os.fspath(self._settings.db_path.expanduser())))
@@ -440,11 +459,12 @@ class SQLiteRepository:
     def backup_database(self, output_path: Path, *, overwrite: bool) -> str:
         with secure_parent(output_path, operation="Backup") as secured:
             destination = secured.absolute_path
-            source = self._settings.db_path.expanduser().resolve()
-            if destination == source or self._same_file(
-                source, secured.descriptor, secured.leaf_name
-            ):
-                raise ValidationError("Backup path must differ from the database path.")
+            self._assert_protected_storage_destination_safe(
+                destination,
+                secured.descriptor,
+                secured.leaf_name,
+                operation="Backup",
+            )
             if self._leaf_exists(secured.descriptor, secured.leaf_name) and not overwrite:
                 raise ValidationError("Backup file already exists.")
 
@@ -471,6 +491,12 @@ class SQLiteRepository:
                 self._verify_reserved_file(secured.descriptor, staging_name, staging_descriptor)
                 self._verify_public_parent(destination.parent, secured.descriptor)
                 os.fsync(staging_descriptor)
+                self._assert_protected_storage_destination_safe(
+                    destination,
+                    secured.descriptor,
+                    secured.leaf_name,
+                    operation="Backup",
+                )
                 self._place_backup(
                     secured.descriptor,
                     staging_name,
@@ -582,18 +608,6 @@ class SQLiteRepository:
         except FileNotFoundError:
             return False
         return True
-
-    @staticmethod
-    def _same_file(source: Path, parent_descriptor: int, leaf_name: str) -> bool:
-        try:
-            source_status = os.stat(source)
-            destination_status = os.stat(leaf_name, dir_fd=parent_descriptor, follow_symlinks=False)
-        except FileNotFoundError:
-            return False
-        return (
-            source_status.st_dev == destination_status.st_dev
-            and source_status.st_ino == destination_status.st_ino
-        )
 
     @staticmethod
     def _reserve_private_file(parent_descriptor: int, staging_name: str) -> int:
