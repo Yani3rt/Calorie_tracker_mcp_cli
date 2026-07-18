@@ -34,10 +34,29 @@ def render_table(kind: str, data: Mapping[str, Any]) -> str:
                 str(meal.get("meal_type", "")),
                 str(meal.get("estimated_total_calories", "")),
                 str(meal.get("estimated_total_protein_g", "")),
+                _display(meal.get("estimated_total_carbohydrate_g")),
+                _display(meal.get("estimated_total_fat_g")),
+                _display(meal.get("estimated_total_fiber_g")),
+                _display(meal.get("estimated_total_sugar_g")),
+                _display(meal.get("estimated_total_sodium_mg")),
             )
             for meal in map(_mapping, meals)
         ]
-        return _table(("ID", "DATE", "TYPE", "CALORIES", "PROTEIN_G"), meal_rows)
+        return _table(
+            (
+                "ID",
+                "DATE",
+                "TYPE",
+                "CALORIES",
+                "PROTEIN_G",
+                "CARBS_G",
+                "FAT_G",
+                "FIBER_G",
+                "SUGAR_G",
+                "SODIUM_MG",
+            ),
+            meal_rows,
+        )
     if kind in {"goal", "goals"}:
         raw_goals = data.get("goals")
         goals = _sequence(raw_goals) if raw_goals is not None else (data.get("goal"),)
@@ -58,10 +77,28 @@ def render_table(kind: str, data: Mapping[str, Any]) -> str:
                 str(day.get("meal_count", "")),
                 str(day.get("total_calories", "")),
                 str(day.get("total_protein_g", "")),
+                str(day.get("total_carbohydrate_g", "")),
+                str(day.get("total_fat_g", "")),
+                str(day.get("total_fiber_g", "")),
+                str(day.get("total_sugar_g", "")),
+                str(day.get("total_sodium_mg", "")),
             )
             for day in map(_mapping, _sequence(summary.get("days")))
         ]
-        return _table(("DATE", "MEALS", "CALORIES", "PROTEIN_G"), summary_rows)
+        return _table(
+            (
+                "DATE",
+                "MEALS",
+                "CALORIES",
+                "PROTEIN_G",
+                "CARBS_G",
+                "FAT_G",
+                "FIBER_G",
+                "SUGAR_G",
+                "SODIUM_MG",
+            ),
+            summary_rows,
+        )
     if kind in {"doctor", "db-info"}:
         report = _mapping(data.get("doctor", data.get("database", data)))
         return _key_value_table(report)

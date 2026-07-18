@@ -20,6 +20,11 @@ CSV_COLUMNS = (
     "meal_label",
     "estimated_total_calories",
     "estimated_total_protein_g",
+    "estimated_total_carbohydrate_g",
+    "estimated_total_fat_g",
+    "estimated_total_fiber_g",
+    "estimated_total_sugar_g",
+    "estimated_total_sodium_mg",
     "confidence",
     "raw_text",
     "notes",
@@ -120,6 +125,31 @@ class ExportService:
                     "meal_label": meal.meal_label or "",
                     "estimated_total_calories": meal.estimated_total_calories,
                     "estimated_total_protein_g": str(meal.estimated_total_protein_g),
+                    "estimated_total_carbohydrate_g": (
+                        str(meal.estimated_total_carbohydrate_g)
+                        if meal.estimated_total_carbohydrate_g is not None
+                        else ""
+                    ),
+                    "estimated_total_fat_g": (
+                        str(meal.estimated_total_fat_g)
+                        if meal.estimated_total_fat_g is not None
+                        else ""
+                    ),
+                    "estimated_total_fiber_g": (
+                        str(meal.estimated_total_fiber_g)
+                        if meal.estimated_total_fiber_g is not None
+                        else ""
+                    ),
+                    "estimated_total_sugar_g": (
+                        str(meal.estimated_total_sugar_g)
+                        if meal.estimated_total_sugar_g is not None
+                        else ""
+                    ),
+                    "estimated_total_sodium_mg": (
+                        meal.estimated_total_sodium_mg
+                        if meal.estimated_total_sodium_mg is not None
+                        else ""
+                    ),
                     "confidence": meal.confidence.value,
                     "raw_text": meal.raw_text,
                     "notes": meal.notes or "",

@@ -38,6 +38,19 @@ def test_goals_summary_profile_and_db_commands(tmp_path: Path) -> None:
     date_range = run_cli(db, "summary", "--from", "2026-07-17", "--to", "2026-07-18")
     assert json.loads(one_day.stdout)["data"]["summary"]["calendar_days"] == 1
     assert json.loads(date_range.stdout)["data"]["summary"]["calendar_days"] == 2
+    summary_table = run_cli(db, "summary", "--date", "2026-07-17", "--output", "table")
+    assert summary_table.returncode == 0
+    assert summary_table.stdout.splitlines()[0].split() == [
+        "DATE",
+        "MEALS",
+        "CALORIES",
+        "PROTEIN_G",
+        "CARBS_G",
+        "FAT_G",
+        "FIBER_G",
+        "SUGAR_G",
+        "SODIUM_MG",
+    ]
 
     profile = run_cli(db, "profile", "show")
     assert json.loads(profile.stdout)["data"]["profile"] == {"timezone": "UTC"}

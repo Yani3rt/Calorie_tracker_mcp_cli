@@ -121,6 +121,27 @@ def test_meal_command_lifecycle_and_filters(tmp_path: Path) -> None:
     ]
 
 
+def test_meal_list_table_exposes_expanded_nutrient_columns(tmp_path: Path) -> None:
+    db = tmp_path / "calories.db"
+    add_meal(db, "expanded-table")
+
+    result = run_cli(db, "meal", "list", "--output", "table")
+
+    assert result.returncode == 0
+    assert result.stdout.splitlines()[0].split() == [
+        "ID",
+        "DATE",
+        "TYPE",
+        "CALORIES",
+        "PROTEIN_G",
+        "CARBS_G",
+        "FAT_G",
+        "FIBER_G",
+        "SUGAR_G",
+        "SODIUM_MG",
+    ]
+
+
 def test_idempotency_conflict_uses_exit_four(tmp_path: Path) -> None:
     db = tmp_path / "calories.db"
     add_meal(db, "same-key")

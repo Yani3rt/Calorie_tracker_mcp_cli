@@ -35,6 +35,11 @@ def _draft(index: int) -> MealDraft:
         confidence=Confidence.HIGH,
         raw_text=f"private, meal {index}\nsecond line",
         notes='doctor must not show "this"',
+        estimated_total_carbohydrate_g=Decimal("20.2"),
+        estimated_total_fat_g=None,
+        estimated_total_fiber_g=Decimal("3.4"),
+        estimated_total_sugar_g=None,
+        estimated_total_sodium_mg=250,
     )
 
 
@@ -53,6 +58,8 @@ def test_json_export_is_canonical_bounded_private_and_overwrite_safe(tmp_path) -
         assert result.content is None
         payload = json.loads(output.read_text())
         assert payload == [meal.to_dict() for meal in meals[:2]]
+        assert payload[0]["estimated_total_fat_g"] is None
+        assert payload[0]["estimated_total_sugar_g"] is None
         assert stat.S_IMODE(output.stat().st_mode) == 0o600
         with pytest.raises(ValidationError, match="already exists"):
             ExportService(repository).export_meals(
@@ -80,6 +87,19 @@ def test_inline_csv_has_fixed_columns_rfc4180_quoting_and_canonical_items(tmp_pa
         assert rows[0]["raw_text"] == meal.raw_text
         assert json.loads(rows[0]["items"]) == [item.to_dict() for item in meal.items]
         assert rows[0]["estimated_total_protein_g"] == "10.0"
+        assert list(rows[0])[7:13] == [
+            "estimated_total_protein_g",
+            "estimated_total_carbohydrate_g",
+            "estimated_total_fat_g",
+            "estimated_total_fiber_g",
+            "estimated_total_sugar_g",
+            "estimated_total_sodium_mg",
+        ]
+        assert rows[0]["estimated_total_carbohydrate_g"] == "20.2"
+        assert rows[0]["estimated_total_fat_g"] == ""
+        assert rows[0]["estimated_total_fiber_g"] == "3.4"
+        assert rows[0]["estimated_total_sugar_g"] == ""
+        assert rows[0]["estimated_total_sodium_mg"] == "250"
     finally:
         repository.close()
 
