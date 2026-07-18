@@ -82,6 +82,11 @@ class AggregateRow:
     meal_count: int
     total_calories: int
     total_protein_mg: int
+    total_carbohydrate_mg: int
+    total_fat_mg: int
+    total_fiber_mg: int
+    total_sugar_mg: int
+    total_sodium_mg: int
 
 
 @dataclass(frozen=True, slots=True)

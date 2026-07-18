@@ -14,7 +14,7 @@ from calorie_tracker.ports.repository import AggregateRow, Repository
 _ONE_DECIMAL = Decimal("0.1")
 
 
-def _protein_from_milligrams(value: int) -> Decimal:
+def _grams_from_milligrams(value: int) -> Decimal:
     return (Decimal(value) / Decimal(1000)).quantize(_ONE_DECIMAL, rounding=ROUND_HALF_UP)
 
 
@@ -36,16 +36,35 @@ class NutritionBreakdown:
     meal_count: int
     total_calories: int
     total_protein_g: Decimal
+    total_carbohydrate_g: Decimal
+    total_fat_g: Decimal
+    total_fiber_g: Decimal
+    total_sugar_g: Decimal
+    total_sodium_mg: int
 
     @classmethod
     def zero(cls) -> "NutritionBreakdown":
-        return cls(0, 0, Decimal("0.0"))
+        return cls(
+            0,
+            0,
+            Decimal("0.0"),
+            Decimal("0.0"),
+            Decimal("0.0"),
+            Decimal("0.0"),
+            Decimal("0.0"),
+            0,
+        )
 
     def to_dict(self) -> dict[str, object]:
         return {
             "meal_count": self.meal_count,
             "total_calories": self.total_calories,
             "total_protein_g": decimal_to_json_number(self.total_protein_g),
+            "total_carbohydrate_g": decimal_to_json_number(self.total_carbohydrate_g),
+            "total_fat_g": decimal_to_json_number(self.total_fat_g),
+            "total_fiber_g": decimal_to_json_number(self.total_fiber_g),
+            "total_sugar_g": decimal_to_json_number(self.total_sugar_g),
+            "total_sodium_mg": self.total_sodium_mg,
         }
 
 
@@ -55,6 +74,11 @@ class DailySummary:
     meal_count: int
     total_calories: int
     total_protein_g: Decimal
+    total_carbohydrate_g: Decimal
+    total_fat_g: Decimal
+    total_fiber_g: Decimal
+    total_sugar_g: Decimal
+    total_sodium_mg: int
     goal: Goal | None
     remaining_calories: int | None
     remaining_protein_g: Decimal | None
@@ -62,6 +86,7 @@ class DailySummary:
     protein_percentage: float | None
     meal_type_breakdown: dict[MealType, NutritionBreakdown]
     confidence_distribution: dict[Confidence, int]
+    confidence_breakdown: dict[Confidence, NutritionBreakdown]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -69,6 +94,11 @@ class DailySummary:
             "meal_count": self.meal_count,
             "total_calories": self.total_calories,
             "total_protein_g": decimal_to_json_number(self.total_protein_g),
+            "total_carbohydrate_g": decimal_to_json_number(self.total_carbohydrate_g),
+            "total_fat_g": decimal_to_json_number(self.total_fat_g),
+            "total_fiber_g": decimal_to_json_number(self.total_fiber_g),
+            "total_sugar_g": decimal_to_json_number(self.total_sugar_g),
+            "total_sodium_mg": self.total_sodium_mg,
             "goal": self.goal.to_dict() if self.goal is not None else None,
             "remaining_calories": self.remaining_calories,
             "remaining_protein_g": (
@@ -84,6 +114,9 @@ class DailySummary:
             "confidence_distribution": {
                 key.value: value for key, value in self.confidence_distribution.items()
             },
+            "confidence_breakdown": {
+                key.value: value.to_dict() for key, value in self.confidence_breakdown.items()
+            },
         }
 
 
@@ -96,10 +129,16 @@ class PeriodSummary:
     meal_count: int
     total_calories: int
     total_protein_g: Decimal
+    total_carbohydrate_g: Decimal
+    total_fat_g: Decimal
+    total_fiber_g: Decimal
+    total_sugar_g: Decimal
+    total_sodium_mg: int
     average_daily_calories: float
     average_daily_protein_g: Decimal
     meal_type_breakdown: dict[MealType, NutritionBreakdown]
     confidence_distribution: dict[Confidence, int]
+    confidence_breakdown: dict[Confidence, NutritionBreakdown]
     days: tuple[DailySummary, ...]
 
     def to_dict(self) -> dict[str, object]:
@@ -111,6 +150,11 @@ class PeriodSummary:
             "meal_count": self.meal_count,
             "total_calories": self.total_calories,
             "total_protein_g": decimal_to_json_number(self.total_protein_g),
+            "total_carbohydrate_g": decimal_to_json_number(self.total_carbohydrate_g),
+            "total_fat_g": decimal_to_json_number(self.total_fat_g),
+            "total_fiber_g": decimal_to_json_number(self.total_fiber_g),
+            "total_sugar_g": decimal_to_json_number(self.total_sugar_g),
+            "total_sodium_mg": self.total_sodium_mg,
             "average_daily_calories": self.average_daily_calories,
             "average_daily_protein_g": decimal_to_json_number(self.average_daily_protein_g),
             "meal_type_breakdown": {
@@ -118,6 +162,9 @@ class PeriodSummary:
             },
             "confidence_distribution": {
                 key.value: value for key, value in self.confidence_distribution.items()
+            },
+            "confidence_breakdown": {
+                key.value: value.to_dict() for key, value in self.confidence_breakdown.items()
             },
             "days": [day.to_dict() for day in self.days],
         }
@@ -152,9 +199,20 @@ class SummaryService:
             row = daily_rows.get(current)
             meal_count = row.meal_count if row is not None else 0
             total_calories = row.total_calories if row is not None else 0
-            total_protein_g = _protein_from_milligrams(
+            total_protein_g = _grams_from_milligrams(
                 row.total_protein_mg if row is not None else 0
             )
+            total_carbohydrate_g = _grams_from_milligrams(
+                row.total_carbohydrate_mg if row is not None else 0
+            )
+            total_fat_g = _grams_from_milligrams(row.total_fat_mg if row is not None else 0)
+            total_fiber_g = _grams_from_milligrams(
+                row.total_fiber_mg if row is not None else 0
+            )
+            total_sugar_g = _grams_from_milligrams(
+                row.total_sugar_mg if row is not None else 0
+            )
+            total_sodium_mg = row.total_sodium_mg if row is not None else 0
             goal = self._repository.goal_for_date(current)
             meal_breakdown = {
                 meal_type: self._breakdown(meal_type_rows.get((current, meal_type)))
@@ -168,12 +226,21 @@ class SummaryService:
                 )
                 for confidence in Confidence
             }
+            confidence_breakdown = {
+                confidence: self._breakdown(confidence_rows.get((current, confidence)))
+                for confidence in Confidence
+            }
             days.append(
                 DailySummary(
                     local_date=current,
                     meal_count=meal_count,
                     total_calories=total_calories,
                     total_protein_g=total_protein_g,
+                    total_carbohydrate_g=total_carbohydrate_g,
+                    total_fat_g=total_fat_g,
+                    total_fiber_g=total_fiber_g,
+                    total_sugar_g=total_sugar_g,
+                    total_sodium_mg=total_sodium_mg,
                     goal=goal,
                     remaining_calories=(
                         goal.daily_calorie_target - total_calories if goal is not None else None
@@ -195,6 +262,7 @@ class SummaryService:
                     ),
                     meal_type_breakdown=meal_breakdown,
                     confidence_distribution=confidence_distribution,
+                    confidence_breakdown=confidence_breakdown,
                 )
             )
             current += timedelta(days=1)
@@ -203,6 +271,17 @@ class SummaryService:
         meal_count = sum(day.meal_count for day in days)
         total_calories = sum(day.total_calories for day in days)
         total_protein_g = _one_decimal(sum((day.total_protein_g for day in days), Decimal("0.0")))
+        total_carbohydrate_g = _one_decimal(
+            sum((day.total_carbohydrate_g for day in days), Decimal("0.0"))
+        )
+        total_fat_g = _one_decimal(sum((day.total_fat_g for day in days), Decimal("0.0")))
+        total_fiber_g = _one_decimal(
+            sum((day.total_fiber_g for day in days), Decimal("0.0"))
+        )
+        total_sugar_g = _one_decimal(
+            sum((day.total_sugar_g for day in days), Decimal("0.0"))
+        )
+        total_sodium_mg = sum(day.total_sodium_mg for day in days)
         return PeriodSummary(
             start_date=start_date,
             end_date=end_date,
@@ -211,6 +290,11 @@ class SummaryService:
             meal_count=meal_count,
             total_calories=total_calories,
             total_protein_g=total_protein_g,
+            total_carbohydrate_g=total_carbohydrate_g,
+            total_fat_g=total_fat_g,
+            total_fiber_g=total_fiber_g,
+            total_sugar_g=total_sugar_g,
+            total_sodium_mg=total_sodium_mg,
             average_daily_calories=(
                 float(
                     (Decimal(total_calories) / tracked_days).quantize(
@@ -224,10 +308,19 @@ class SummaryService:
                 _one_decimal(total_protein_g / tracked_days) if tracked_days else Decimal("0.0")
             ),
             meal_type_breakdown={
-                meal_type: self._sum_breakdowns(days, meal_type) for meal_type in MealType
+                meal_type: self._sum_breakdowns(
+                    [day.meal_type_breakdown[meal_type] for day in days]
+                )
+                for meal_type in MealType
             },
             confidence_distribution={
                 confidence: sum(day.confidence_distribution[confidence] for day in days)
+                for confidence in Confidence
+            },
+            confidence_breakdown={
+                confidence: self._sum_breakdowns(
+                    [day.confidence_breakdown[confidence] for day in days]
+                )
                 for confidence in Confidence
             },
             days=tuple(days),
@@ -252,16 +345,33 @@ class SummaryService:
         return NutritionBreakdown(
             meal_count=row.meal_count,
             total_calories=row.total_calories,
-            total_protein_g=_protein_from_milligrams(row.total_protein_mg),
+            total_protein_g=_grams_from_milligrams(row.total_protein_mg),
+            total_carbohydrate_g=_grams_from_milligrams(row.total_carbohydrate_mg),
+            total_fat_g=_grams_from_milligrams(row.total_fat_mg),
+            total_fiber_g=_grams_from_milligrams(row.total_fiber_mg),
+            total_sugar_g=_grams_from_milligrams(row.total_sugar_mg),
+            total_sodium_mg=row.total_sodium_mg,
         )
 
     @staticmethod
-    def _sum_breakdowns(days: list[DailySummary], meal_type: MealType) -> NutritionBreakdown:
-        values = [day.meal_type_breakdown[meal_type] for day in days]
+    def _sum_breakdowns(values: list[NutritionBreakdown]) -> NutritionBreakdown:
         return NutritionBreakdown(
             meal_count=sum(value.meal_count for value in values),
             total_calories=sum(value.total_calories for value in values),
             total_protein_g=_one_decimal(
                 sum((value.total_protein_g for value in values), Decimal("0.0"))
             ),
+            total_carbohydrate_g=_one_decimal(
+                sum((value.total_carbohydrate_g for value in values), Decimal("0.0"))
+            ),
+            total_fat_g=_one_decimal(
+                sum((value.total_fat_g for value in values), Decimal("0.0"))
+            ),
+            total_fiber_g=_one_decimal(
+                sum((value.total_fiber_g for value in values), Decimal("0.0"))
+            ),
+            total_sugar_g=_one_decimal(
+                sum((value.total_sugar_g for value in values), Decimal("0.0"))
+            ),
+            total_sodium_mg=sum(value.total_sodium_mg for value in values),
         )

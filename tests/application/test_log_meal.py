@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import date, time
 from decimal import Decimal
 from pathlib import Path
@@ -99,6 +100,37 @@ def test_same_key_and_fingerprint_replays_without_creating_rows(tmp_path: Path) 
     assert replay.replayed is True
     assert "Idempotent replay returned the existing meal." in replay.warnings
     assert _row_counts(repository) == before
+
+
+def test_post_log_daily_totals_include_v2_nutrients_and_zero_missing_values(
+    tmp_path: Path,
+) -> None:
+    repository = _repository(tmp_path)
+    service = MealService(repository)
+    omitted = replace(
+        _draft(),
+        estimated_total_carbohydrate_g=None,
+        estimated_total_fat_g=None,
+        estimated_total_fiber_g=None,
+        estimated_total_sugar_g=None,
+        estimated_total_sodium_mg=None,
+    )
+
+    zero_totals = service.log_meal("nutrients-omitted", omitted).daily_totals.to_dict()
+
+    assert zero_totals["estimated_total_carbohydrate_g"] == 0.0
+    assert zero_totals["estimated_total_fat_g"] == 0.0
+    assert zero_totals["estimated_total_fiber_g"] == 0.0
+    assert zero_totals["estimated_total_sugar_g"] == 0.0
+    assert zero_totals["estimated_total_sodium_mg"] == 0
+
+    totals = service.log_meal("nutrients-populated", _draft()).daily_totals.to_dict()
+
+    assert totals["estimated_total_carbohydrate_g"] == 42.1
+    assert totals["estimated_total_fat_g"] == 12.3
+    assert totals["estimated_total_fiber_g"] == 8.0
+    assert totals["estimated_total_sugar_g"] == 4.4
+    assert totals["estimated_total_sodium_mg"] == 731
 
 
 def test_same_key_with_changed_calories_conflicts(tmp_path: Path) -> None:

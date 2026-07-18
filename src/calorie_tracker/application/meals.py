@@ -14,11 +14,23 @@ _IDEMPOTENT_REPLAY_WARNING = "Idempotent replay returned the existing meal."
 class NutritionTotals:
     estimated_total_calories: int
     estimated_total_protein_g: Decimal
+    estimated_total_carbohydrate_g: Decimal
+    estimated_total_fat_g: Decimal
+    estimated_total_fiber_g: Decimal
+    estimated_total_sugar_g: Decimal
+    estimated_total_sodium_mg: int
 
     def to_dict(self) -> dict[str, object]:
         return {
             "estimated_total_calories": self.estimated_total_calories,
             "estimated_total_protein_g": decimal_to_json_number(self.estimated_total_protein_g),
+            "estimated_total_carbohydrate_g": decimal_to_json_number(
+                self.estimated_total_carbohydrate_g
+            ),
+            "estimated_total_fat_g": decimal_to_json_number(self.estimated_total_fat_g),
+            "estimated_total_fiber_g": decimal_to_json_number(self.estimated_total_fiber_g),
+            "estimated_total_sugar_g": decimal_to_json_number(self.estimated_total_sugar_g),
+            "estimated_total_sodium_mg": self.estimated_total_sodium_mg,
         }
 
 
@@ -94,6 +106,11 @@ class MealService:
     def _daily_totals(self, local_date: date) -> NutritionTotals:
         calories = 0
         protein = Decimal("0.0")
+        carbohydrate = Decimal("0.0")
+        fat = Decimal("0.0")
+        fiber = Decimal("0.0")
+        sugar = Decimal("0.0")
+        sodium = 0
         cursor: str | None = None
         with self._repository.read_snapshot():
             while True:
@@ -109,7 +126,27 @@ class MealService:
                 protein += sum(
                     (meal.estimated_total_protein_g for meal in page.items), Decimal("0.0")
                 )
+                carbohydrate += sum(
+                    (
+                        meal.estimated_total_carbohydrate_g or Decimal("0.0")
+                        for meal in page.items
+                    ),
+                    Decimal("0.0"),
+                )
+                fat += sum(
+                    (meal.estimated_total_fat_g or Decimal("0.0") for meal in page.items),
+                    Decimal("0.0"),
+                )
+                fiber += sum(
+                    (meal.estimated_total_fiber_g or Decimal("0.0") for meal in page.items),
+                    Decimal("0.0"),
+                )
+                sugar += sum(
+                    (meal.estimated_total_sugar_g or Decimal("0.0") for meal in page.items),
+                    Decimal("0.0"),
+                )
+                sodium += sum(meal.estimated_total_sodium_mg or 0 for meal in page.items)
                 if page.next_cursor is None:
                     break
                 cursor = page.next_cursor
-        return NutritionTotals(calories, protein)
+        return NutritionTotals(calories, protein, carbohydrate, fat, fiber, sugar, sodium)

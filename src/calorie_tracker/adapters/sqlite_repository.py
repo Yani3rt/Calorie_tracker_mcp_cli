@@ -386,7 +386,17 @@ class SQLiteRepository:
                 f"""
                 SELECT local_date, NULL AS category, COUNT(*) AS meal_count,
                        COALESCE(SUM(estimated_total_calories), 0) AS total_calories,
-                       COALESCE(SUM(estimated_total_protein_mg), 0) AS total_protein_mg
+                       COALESCE(SUM(estimated_total_protein_mg), 0) AS total_protein_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_carbohydrate_mg, 0)), 0)
+                           AS total_carbohydrate_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_fat_mg, 0)), 0)
+                           AS total_fat_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_fiber_mg, 0)), 0)
+                           AS total_fiber_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_sugar_mg, 0)), 0)
+                           AS total_sugar_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_sodium_mg, 0)), 0)
+                           AS total_sodium_mg
                 FROM meals WHERE {base}
                 GROUP BY local_date ORDER BY local_date
                 """,  # noqa: S608
@@ -396,7 +406,17 @@ class SQLiteRepository:
                 f"""
                 SELECT local_date, meal_type AS category, COUNT(*) AS meal_count,
                        COALESCE(SUM(estimated_total_calories), 0) AS total_calories,
-                       COALESCE(SUM(estimated_total_protein_mg), 0) AS total_protein_mg
+                       COALESCE(SUM(estimated_total_protein_mg), 0) AS total_protein_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_carbohydrate_mg, 0)), 0)
+                           AS total_carbohydrate_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_fat_mg, 0)), 0)
+                           AS total_fat_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_fiber_mg, 0)), 0)
+                           AS total_fiber_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_sugar_mg, 0)), 0)
+                           AS total_sugar_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_sodium_mg, 0)), 0)
+                           AS total_sodium_mg
                 FROM meals WHERE {base}
                 GROUP BY local_date, meal_type ORDER BY local_date, meal_type
                 """,  # noqa: S608
@@ -406,7 +426,17 @@ class SQLiteRepository:
                 f"""
                 SELECT local_date, confidence AS category, COUNT(*) AS meal_count,
                        COALESCE(SUM(estimated_total_calories), 0) AS total_calories,
-                       COALESCE(SUM(estimated_total_protein_mg), 0) AS total_protein_mg
+                       COALESCE(SUM(estimated_total_protein_mg), 0) AS total_protein_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_carbohydrate_mg, 0)), 0)
+                           AS total_carbohydrate_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_fat_mg, 0)), 0)
+                           AS total_fat_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_fiber_mg, 0)), 0)
+                           AS total_fiber_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_sugar_mg, 0)), 0)
+                           AS total_sugar_mg,
+                       COALESCE(SUM(COALESCE(estimated_total_sodium_mg, 0)), 0)
+                           AS total_sodium_mg
                 FROM meals WHERE {base}
                 GROUP BY local_date, confidence ORDER BY local_date, confidence
                 """,  # noqa: S608
@@ -719,6 +749,11 @@ class SQLiteRepository:
             meal_count=int(row["meal_count"]),
             total_calories=int(row["total_calories"]),
             total_protein_mg=int(row["total_protein_mg"]),
+            total_carbohydrate_mg=int(row["total_carbohydrate_mg"]),
+            total_fat_mg=int(row["total_fat_mg"]),
+            total_fiber_mg=int(row["total_fiber_mg"]),
+            total_sugar_mg=int(row["total_sugar_mg"]),
+            total_sodium_mg=int(row["total_sodium_mg"]),
         )
 
     @staticmethod
