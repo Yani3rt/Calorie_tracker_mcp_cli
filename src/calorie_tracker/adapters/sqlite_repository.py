@@ -324,7 +324,7 @@ class SQLiteRepository:
                 (
                     goal.effective_from_date.isoformat(),
                     goal.daily_calorie_target,
-                    self._protein_to_milligrams(goal.daily_protein_g_target),
+                    self._grams_to_milligrams(goal.daily_protein_g_target),
                     goal.created_at.isoformat(),
                 ),
             )
@@ -705,7 +705,7 @@ class SQLiteRepository:
         return Goal(
             effective_from_date=date.fromisoformat(str(row["effective_from_date"])),
             daily_calorie_target=int(row["daily_calorie_target"]),
-            daily_protein_g_target=cls._protein_from_milligrams(
+            daily_protein_g_target=cls._grams_from_milligrams(
                 int(row["daily_protein_target_mg"])
             ),
             created_at=datetime.fromisoformat(str(row["created_at"])),
@@ -722,12 +722,20 @@ class SQLiteRepository:
         )
 
     @staticmethod
-    def _protein_to_milligrams(value: Decimal) -> int:
+    def _grams_to_milligrams(value: Decimal) -> int:
         return int(value * 1000)
 
+    @classmethod
+    def _optional_grams_to_milligrams(cls, value: Decimal | None) -> int | None:
+        return None if value is None else cls._grams_to_milligrams(value)
+
     @staticmethod
-    def _protein_from_milligrams(value: int) -> Decimal:
+    def _grams_from_milligrams(value: int) -> Decimal:
         return Decimal(value) / Decimal(1000)
+
+    @classmethod
+    def _optional_grams_from_milligrams(cls, value: object) -> Decimal | None:
+        return None if value is None else cls._grams_from_milligrams(int(value))
 
     def create_meal(self, draft: MealDraft, *, idempotency_key: str) -> tuple[Meal, bool]:
         result, replayed = self.create_meal_mutation(draft, idempotency_key=idempotency_key)
@@ -770,9 +778,15 @@ class SQLiteRepository:
                 INSERT INTO meals (
                     id, idempotency_key, request_fingerprint, local_date, local_time,
                     occurred_at_utc, timezone, meal_type, meal_label,
-                    estimated_total_calories, estimated_total_protein_mg, confidence,
-                    raw_text, notes, revision, created_at, updated_at, deleted_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)
+                    estimated_total_calories, estimated_total_protein_mg,
+                    estimated_total_carbohydrate_mg, estimated_total_fat_mg,
+                    estimated_total_fiber_mg, estimated_total_sugar_mg,
+                    estimated_total_sodium_mg, confidence, raw_text, notes,
+                    revision, created_at, updated_at, deleted_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    1, ?, ?, NULL
+                )
                 """,
                 (
                     meal_id,
@@ -787,7 +801,14 @@ class SQLiteRepository:
                     draft.meal_type.value,
                     draft.meal_label,
                     draft.estimated_total_calories,
-                    self._protein_to_milligrams(draft.estimated_total_protein_g),
+                    self._grams_to_milligrams(draft.estimated_total_protein_g),
+                    self._optional_grams_to_milligrams(
+                        draft.estimated_total_carbohydrate_g
+                    ),
+                    self._optional_grams_to_milligrams(draft.estimated_total_fat_g),
+                    self._optional_grams_to_milligrams(draft.estimated_total_fiber_g),
+                    self._optional_grams_to_milligrams(draft.estimated_total_sugar_g),
+                    draft.estimated_total_sodium_mg,
                     draft.confidence.value,
                     draft.raw_text,
                     draft.notes,
@@ -810,7 +831,7 @@ class SQLiteRepository:
                         item.name,
                         item.quantity,
                         item.estimated_calories,
-                        self._protein_to_milligrams(item.estimated_protein_g),
+                        self._grams_to_milligrams(item.estimated_protein_g),
                         item.confidence.value,
                         item.notes,
                     ),
@@ -984,8 +1005,10 @@ class SQLiteRepository:
                 UPDATE meals SET
                     local_date = ?, local_time = ?, occurred_at_utc = ?,
                     meal_type = ?, meal_label = ?, estimated_total_calories = ?,
-                    estimated_total_protein_mg = ?, confidence = ?, raw_text = ?,
-                    notes = ?, revision = ?, updated_at = ?
+                    estimated_total_protein_mg = ?, estimated_total_carbohydrate_mg = ?,
+                    estimated_total_fat_mg = ?, estimated_total_fiber_mg = ?,
+                    estimated_total_sugar_mg = ?, estimated_total_sodium_mg = ?,
+                    confidence = ?, raw_text = ?, notes = ?, revision = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -997,7 +1020,14 @@ class SQLiteRepository:
                     draft.meal_type.value,
                     draft.meal_label,
                     draft.estimated_total_calories,
-                    self._protein_to_milligrams(draft.estimated_total_protein_g),
+                    self._grams_to_milligrams(draft.estimated_total_protein_g),
+                    self._optional_grams_to_milligrams(
+                        draft.estimated_total_carbohydrate_g
+                    ),
+                    self._optional_grams_to_milligrams(draft.estimated_total_fat_g),
+                    self._optional_grams_to_milligrams(draft.estimated_total_fiber_g),
+                    self._optional_grams_to_milligrams(draft.estimated_total_sugar_g),
+                    draft.estimated_total_sodium_mg,
                     draft.confidence.value,
                     draft.raw_text,
                     draft.notes,
@@ -1097,7 +1127,7 @@ class SQLiteRepository:
                     item.name,
                     item.quantity,
                     item.estimated_calories,
-                    self._protein_to_milligrams(item.estimated_protein_g),
+                    self._grams_to_milligrams(item.estimated_protein_g),
                     item.confidence.value,
                     item.notes,
                 ),
@@ -1209,7 +1239,7 @@ class SQLiteRepository:
                 name=str(item["name"]),
                 quantity=str(item["quantity"]),
                 estimated_calories=int(item["estimated_calories"]),
-                estimated_protein_g=self._protein_from_milligrams(
+                estimated_protein_g=self._grams_from_milligrams(
                     int(item["estimated_protein_mg"])
                 ),
                 confidence=Confidence(str(item["confidence"])),
@@ -1232,9 +1262,24 @@ class SQLiteRepository:
             meal_label=str(row["meal_label"]) if row["meal_label"] is not None else None,
             items=items,
             estimated_total_calories=int(row["estimated_total_calories"]),
-            estimated_total_protein_g=self._protein_from_milligrams(
+            estimated_total_protein_g=self._grams_from_milligrams(
                 int(row["estimated_total_protein_mg"])
             ),
+            estimated_total_carbohydrate_g=self._optional_grams_from_milligrams(
+                row["estimated_total_carbohydrate_mg"]
+            ),
+            estimated_total_fat_g=self._optional_grams_from_milligrams(
+                row["estimated_total_fat_mg"]
+            ),
+            estimated_total_fiber_g=self._optional_grams_from_milligrams(
+                row["estimated_total_fiber_mg"]
+            ),
+            estimated_total_sugar_g=self._optional_grams_from_milligrams(
+                row["estimated_total_sugar_mg"]
+            ),
+            estimated_total_sodium_mg=int(row["estimated_total_sodium_mg"])
+            if row["estimated_total_sodium_mg"] is not None
+            else None,
             confidence=Confidence(str(row["confidence"])),
             raw_text=str(row["raw_text"]),
             notes=str(row["notes"]) if row["notes"] is not None else None,

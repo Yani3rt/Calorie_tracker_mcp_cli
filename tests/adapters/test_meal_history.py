@@ -40,6 +40,11 @@ def _draft() -> MealDraft:
         items=(_item(),),
         estimated_total_calories=200,
         estimated_total_protein_g=Decimal("7.0"),
+        estimated_total_carbohydrate_g=Decimal("42.1"),
+        estimated_total_fat_g=Decimal("12.3"),
+        estimated_total_fiber_g=Decimal("8.0"),
+        estimated_total_sugar_g=Decimal("4.4"),
+        estimated_total_sodium_mg=731,
         confidence=Confidence.HIGH,
         raw_text="Toast and butter",
         notes=None,
@@ -89,6 +94,26 @@ def test_failed_revision_snapshot_rolls_back_current_meal_and_items(tmp_path: Pa
         ).fetchone()[0]
         == original_fingerprint
     )
+
+
+def test_revision_snapshots_replay_persisted_nutrients(tmp_path: Path) -> None:
+    repository = _repository(tmp_path)
+    original, _ = repository.create_meal(_draft(), idempotency_key="nutrient-history")
+
+    updated = repository.update_meal(
+        original.id,
+        original.revision,
+        MealPatch(estimated_total_sugar_g=Decimal("5.5")),
+    )
+    history = repository.get_history(original.id, include_snapshots=True)
+
+    assert history[0].snapshot is not None
+    assert history[0].snapshot["estimated_total_carbohydrate_g"] == 42.1
+    assert history[0].snapshot["estimated_total_sugar_g"] == 4.4
+    assert history[0].snapshot["estimated_total_sodium_mg"] == 731
+    assert history[1].snapshot is not None
+    assert history[1].snapshot["estimated_total_sugar_g"] == 5.5
+    assert updated.estimated_total_sugar_g == Decimal("5.5")
 
 
 def test_history_validates_options_and_missing_meals(tmp_path: Path) -> None:

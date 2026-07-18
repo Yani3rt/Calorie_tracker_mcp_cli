@@ -44,6 +44,8 @@ def _draft(*, raw_text: str = "Rice bowl") -> MealDraft:
         items=(_item(),),
         estimated_total_calories=320,
         estimated_total_protein_g=Decimal("13.0"),
+        estimated_total_fat_g=Decimal("12.3"),
+        estimated_total_sodium_mg=731,
         confidence=Confidence.MEDIUM,
         raw_text=raw_text,
         notes="Original note",
@@ -94,6 +96,24 @@ def test_explicit_empty_items_replaces_the_complete_item_list(tmp_path: Path) ->
 
     assert updated.revision == 2
     assert updated.items == ()
+
+
+def test_patch_explicitly_clears_fat_and_revises_sodium(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path)
+    meal = service.log_meal("nutrient-update", _draft()).meal
+
+    updated = service.update_meal(
+        meal.id,
+        meal.revision,
+        MealPatch(estimated_total_fat_g=None, estimated_total_sodium_mg=800),
+    )
+
+    assert updated.estimated_total_fat_g is None
+    assert updated.estimated_total_sodium_mg == 800
+    history = service.get_history(meal.id, include_snapshots=True)
+    assert history[-1].snapshot is not None
+    assert history[-1].snapshot["estimated_total_fat_g"] is None
+    assert history[-1].snapshot["estimated_total_sodium_mg"] == 800
 
 
 def test_delete_restore_visibility_validation_and_daily_totals(tmp_path: Path) -> None:
