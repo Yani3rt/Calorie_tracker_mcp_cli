@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from calorie_tracker.config import Settings
 from calorie_tracker.domain.errors import (
+    ConfigurationError,
     IdempotencyConflict,
     NotFoundError,
     RevisionConflict,
@@ -47,8 +48,9 @@ from calorie_tracker.ports.repository import (
 )
 from calorie_tracker.private_files import secure_parent
 
-_INITIAL_MIGRATION_VERSION = 1
-_INITIAL_MIGRATION_NAME = "001_initial"
+_SCHEMA_VERSION = 2
+_INITIAL_MIGRATION_NAME = "002_initial_v2"
+_INITIAL_MIGRATION_FILE = "002_initial_v2.sql"
 
 
 class SQLiteRepository:
@@ -76,6 +78,7 @@ class SQLiteRepository:
         try:
             cls._prepare_database_path(settings.db_path)
             connection = sqlite3.connect(settings.db_path, isolation_level=None)
+            cls._assert_supported_schema_version(connection)
             connection.row_factory = sqlite3.Row
             connection.create_function(
                 "unicode_casefold", 1, cls._unicode_casefold, deterministic=True
@@ -114,6 +117,16 @@ class SQLiteRepository:
                 if monotonic() >= deadline:
                     raise
                 sleep(0.01)
+
+    @staticmethod
+    def _assert_supported_schema_version(connection: sqlite3.Connection) -> None:
+        current_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+        if current_version not in {0, _SCHEMA_VERSION}:
+            raise ConfigurationError(
+                f"Database schema version {current_version} is incompatible with required "
+                f"version {_SCHEMA_VERSION}. Configure CALORIE_TRACKER_DB to a new database path; "
+                "the existing database was not modified."
+            )
 
     @staticmethod
     def _prepare_database_path(db_path: Path) -> None:
@@ -230,7 +243,7 @@ class SQLiteRepository:
 
     @staticmethod
     def _initial_migration_statements() -> tuple[str, ...]:
-        migration_path = Path(__file__).with_name("migrations") / "001_initial.sql"
+        migration_path = Path(__file__).with_name("migrations") / _INITIAL_MIGRATION_FILE
         return tuple(
             statement.strip()
             for statement in migration_path.read_text(encoding="utf-8").split(";")
@@ -239,26 +252,24 @@ class SQLiteRepository:
 
     def initialize(self) -> None:
         try:
+            self._assert_supported_schema_version(self.connection)
             current_version = self.connection.execute("PRAGMA user_version").fetchone()[0]
-            if current_version > _INITIAL_MIGRATION_VERSION:
-                raise StorageError()
             if current_version == 0:
                 self.connection.execute("BEGIN IMMEDIATE")
                 try:
+                    self._assert_supported_schema_version(self.connection)
                     current_version = self.connection.execute("PRAGMA user_version").fetchone()[0]
-                    if current_version > _INITIAL_MIGRATION_VERSION:
-                        raise StorageError()
                     if current_version == 0:
                         for statement in self._initial_migration_statements():
                             self.connection.execute(statement)
                         self.connection.execute(
                             "INSERT INTO schema_migrations "
                             "(version, name, applied_at) VALUES (?, ?, ?)",
-                            (_INITIAL_MIGRATION_VERSION, _INITIAL_MIGRATION_NAME, self._now()),
+                            (_SCHEMA_VERSION, _INITIAL_MIGRATION_NAME, self._now()),
                         )
-                        self.connection.execute("PRAGMA user_version = 1")
+                        self.connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
                     self.connection.execute("COMMIT")
-                except (StorageError, sqlite3.Error):
+                except (ConfigurationError, StorageError, sqlite3.Error):
                     self._rollback_if_needed()
                     raise
             self._ensure_profile()

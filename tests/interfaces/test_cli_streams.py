@@ -36,7 +36,7 @@ def test_help_at_every_parser_level_is_a_success_envelope(arguments: tuple[str, 
     envelope = json.loads(result.stdout)
     assert envelope["ok"] is True
     assert envelope["warnings"] == []
-    assert envelope["meta"] == {"schema_version": 1}
+    assert envelope["meta"] == {"schema_version": 2}
     assert envelope["data"]["help"]["usage"].startswith("usage: calorie-tracker")
     assert envelope["data"]["help"]["text"]
     assert "Traceback" not in result.stdout

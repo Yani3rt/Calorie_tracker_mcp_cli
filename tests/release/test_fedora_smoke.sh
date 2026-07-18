@@ -99,7 +99,7 @@ doctor, meal, summary = (
     json.loads(Path(path).read_text(encoding="utf-8")) for path in sys.argv[1:]
 )
 assert doctor["ok"] is True
-assert doctor["data"]["doctor"]["schema_version"] == 1
+assert doctor["data"]["doctor"]["schema_version"] == 2
 assert meal["ok"] is True
 assert meal["data"]["meal"]["idempotency_key"] == "fedora-smoke-1"
 assert summary["ok"] is True

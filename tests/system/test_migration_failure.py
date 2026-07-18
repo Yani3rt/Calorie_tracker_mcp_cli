@@ -30,7 +30,7 @@ def test_failing_migration_rolls_back_version_record_and_schema(
         staticmethod(
             lambda: (
                 "CREATE TABLE partial_feature (id INTEGER PRIMARY KEY) STRICT",
-                "PRAGMA user_version = 1",
+                "PRAGMA user_version = 2",
                 "INSERT INTO table_that_does_not_exist VALUES (1)",
             )
         ),

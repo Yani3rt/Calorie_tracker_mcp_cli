@@ -89,7 +89,8 @@ def installed_wheel(tmp_path: Path, wheel_path: Path) -> Iterator[Path]:
 def test_wheel_contains_sql_migrations(wheel_path: Path) -> None:
     with zipfile.ZipFile(wheel_path) as wheel:
         members = set(wheel.namelist())
-    assert "calorie_tracker/adapters/migrations/001_initial.sql" in members
+    assert "calorie_tracker/adapters/migrations/002_initial_v2.sql" in members
+    assert "calorie_tracker/adapters/migrations/001_initial.sql" not in members
 
 
 @pytest.fixture(scope="session")
@@ -156,7 +157,7 @@ def test_installed_cli_runs_migrations_and_doctor(installed_wheel: Path, tmp_pat
     assert result.stderr == ""
     envelope = json.loads(result.stdout)
     assert envelope["ok"] is True
-    assert envelope["data"]["doctor"]["schema_version"] == 1
+    assert envelope["data"]["doctor"]["schema_version"] == 2
     assert envelope["data"]["doctor"]["integrity_status"] == "ok"
     assert database.is_file()
 
