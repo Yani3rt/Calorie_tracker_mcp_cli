@@ -45,6 +45,10 @@ if [[ "${1:-}" == *"safe_managed.py" ]]; then
 fi
 if [[ "${1:-}" == "-m" && "${2:-}" == "venv" ]]; then
   target=$3
+  if [[ -n "${FAKE_SWAP_MANAGED:-}" ]]; then
+    mv -- "$FAKE_MANAGED_PATH" "$FAKE_DISPLACED_MANAGED_PATH"
+    ln -s -- "$FAKE_VICTIM_PATH" "$FAKE_MANAGED_PATH"
+  fi
   mkdir -p "$target/bin"
   cat > "$target/bin/pip" <<'EOF'
 #!/usr/bin/env bash
@@ -173,10 +177,66 @@ def test_installer_uses_the_supplied_wheel_and_prints_exact_executable_paths(
     assert str(mcp) in result.stdout
     assert "CALORIE_TRACKER_DB" in result.stdout
     commands = log.read_text(encoding="utf-8")
-    assert f"-m venv {managed / 'venv'}" in commands
+    assert "-m venv " in commands
+    assert f"-m venv {managed / 'venv'}" not in commands
     assert f"pip install {wheel.resolve()}" in commands
     assert "pip install calorie-tracker-mcp" not in commands
     assert not (Path(env["HOME"]) / ".bashrc").exists()
+
+
+def test_installer_never_writes_replacement_target_during_venv_creation(
+    tmp_path: Path, fake_python: tuple[dict[str, str], Path]
+) -> None:
+    env, _ = fake_python
+    wheel = tmp_path / "package.whl"
+    wheel.touch()
+    managed = Path(env["XDG_DATA_HOME"]) / "calorie-tracker"
+    displaced = tmp_path / "displaced-managed"
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    env.update(
+        {
+            "FAKE_SWAP_MANAGED": "1",
+            "FAKE_MANAGED_PATH": str(managed),
+            "FAKE_DISPLACED_MANAGED_PATH": str(displaced),
+            "FAKE_VICTIM_PATH": str(victim),
+        }
+    )
+
+    result = _run(INSTALLER, wheel, env=env)
+
+    assert result.returncode != 0
+    assert not (victim / "venv").exists()
+    assert not any(victim.iterdir())
+
+
+def test_staged_path_rewrite_handles_canonicalized_temporary_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+
+    helper_path = ROOT / "scripts" / "safe_managed.py"
+    spec = importlib.util.spec_from_file_location("safe_managed_staged_path", helper_path)
+    assert spec is not None and spec.loader is not None
+    helper = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "safe_managed_staged_path", helper)
+    spec.loader.exec_module(helper)
+
+    real_parent = tmp_path / "real"
+    staged_venv = real_parent / "venv"
+    (staged_venv / "bin").mkdir(parents=True)
+    alias_parent = tmp_path / "alias"
+    alias_parent.symlink_to(real_parent, target_is_directory=True)
+    entrypoint = staged_venv / "bin" / "calorie-tracker"
+    entrypoint.write_text(
+        f"#!{staged_venv.resolve()}/bin/python\n",
+        encoding="utf-8",
+    )
+    logical_venv = tmp_path / "managed" / "venv"
+
+    helper._rewrite_staged_paths(alias_parent / "venv", logical_venv)
+
+    assert entrypoint.read_text(encoding="utf-8") == f"#!{logical_venv}/bin/python\n"
 
 
 @pytest.mark.parametrize("script", [INSTALLER, UNINSTALLER])
@@ -264,6 +324,47 @@ def test_pinned_removal_does_not_follow_managed_parent_replacement(
 
     assert victim_marker.read_text(encoding="utf-8") == "safe"
     assert victim.is_dir()
+
+
+def test_delete_data_final_leaf_swap_preserves_replacement_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+
+    helper_path = ROOT / "scripts" / "safe_managed.py"
+    spec = importlib.util.spec_from_file_location("safe_managed_final_swap", helper_path)
+    assert spec is not None and spec.loader is not None
+    helper = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "safe_managed_final_swap", helper)
+    spec.loader.exec_module(helper)
+
+    data_root = tmp_path / "xdg"
+    managed = data_root / "calorie-tracker"
+    managed.mkdir(parents=True)
+    (managed / "private.db").write_text("managed data", encoding="utf-8")
+    displaced = tmp_path / "displaced-managed"
+    original_verify = helper._verify_pinned_binding
+    verification_count = 0
+    replacement_identity: tuple[int, int] | None = None
+
+    def swap_after_final_validation(*args, **kwargs):
+        nonlocal verification_count, replacement_identity
+        original_verify(*args, **kwargs)
+        verification_count += 1
+        if verification_count == 2:
+            managed.rename(displaced)
+            managed.mkdir()
+            status = managed.stat()
+            replacement_identity = (status.st_dev, status.st_ino)
+
+    monkeypatch.setattr(helper, "_verify_pinned_binding", swap_after_final_validation)
+
+    with pytest.raises(helper.UnsafeManagedPathError):
+        helper.remove_managed(data_root, delete_data=True)
+
+    assert replacement_identity is not None
+    status = managed.stat()
+    assert (status.st_dev, status.st_ino) == replacement_identity
 
 
 def test_uninstall_preserves_profile_data_by_default(

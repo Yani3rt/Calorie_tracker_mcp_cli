@@ -39,16 +39,22 @@ if [[ "$data_root" != /* ]]; then
 fi
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
 helper="$script_dir/safe_managed.py"
-data_dir=$(python3 "$helper" prepare "$data_root")
+python_command=$(command -v python3)
+data_root=${data_root%/}
+if [[ -z "$data_root" ]]; then
+  data_root=/
+fi
+if [[ "$data_root" == / ]]; then
+  data_dir=/calorie-tracker
+else
+  data_dir="$data_root/calorie-tracker"
+fi
 venv_dir="$data_dir/venv"
 
-python3 "$helper" verify "$data_root" >/dev/null
 printf 'Creating managed virtual environment: %s\n' "$venv_dir"
-python3 -m venv "$venv_dir"
-python3 "$helper" verify "$data_root" >/dev/null
 printf 'Installing supplied wheel: %s\n' "$wheel_path"
-"$venv_dir/bin/pip" install "$wheel_path"
-python3 "$helper" verify "$data_root" >/dev/null
+python3 "$helper" install "$data_root" "$wheel_path" \
+  --python-command "$python_command" >/dev/null
 
 cli_path="$venv_dir/bin/calorie-tracker"
 mcp_path="$venv_dir/bin/calorie-tracker-mcp"
