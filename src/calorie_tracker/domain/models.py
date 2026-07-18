@@ -44,10 +44,12 @@ def _normalized_grams(value: Decimal, field: str, *, positive: bool = False) -> 
         raise ValidationError(f"{field} must be a decimal number.") from None
     if not protein.is_finite():
         raise ValidationError(f"{field} must be finite.")
-    protein = protein.quantize(_PROTEIN_QUANTUM, rounding=ROUND_HALF_UP)
-    if protein < 0 or (positive and protein <= 0):
+    if protein < 0:
         comparison = "positive" if positive else "non-negative"
         raise ValidationError(f"{field} must be {comparison}.")
+    protein = protein.quantize(_PROTEIN_QUANTUM, rounding=ROUND_HALF_UP)
+    if positive and protein <= 0:
+        raise ValidationError(f"{field} must be positive.")
     return protein
 
 

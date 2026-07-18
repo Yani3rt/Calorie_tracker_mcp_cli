@@ -113,6 +113,20 @@ def test_invalid_optional_nutrients_raise_validation_error(
         make_meal(**nutrient_values)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "estimated_total_carbohydrate_g",
+        "estimated_total_fat_g",
+        "estimated_total_fiber_g",
+        "estimated_total_sugar_g",
+    ],
+)
+def test_sub_quantum_negative_optional_grams_raise_validation_error(field_name: str) -> None:
+    with pytest.raises(ValidationError, match="non-negative"):
+        make_meal(**{field_name: Decimal("-0.04")})  # type: ignore[arg-type]
+
+
 def test_nutrient_patch_omission_preserves_and_explicit_null_clears() -> None:
     meal = make_meal(estimated_total_carbohydrate_g=Decimal("42.0"))
 

@@ -158,6 +158,8 @@ def test_readme_documents_v2_nutrient_and_database_contract() -> None:
     assert "gram values use one decimal place" in normalized.lower()
     assert "sodium uses whole milligrams" in normalized.lower()
     assert "meal items remain calorie/protein-only" in normalized.lower()
+    assert "Back up and retain the V1 database" in normalized
+    assert "configure CALORIE_TRACKER_DB to a new path" in normalized
     assert "V2 never migrates, resets, or overwrites a V1 database." in normalized
 
 
