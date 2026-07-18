@@ -57,6 +57,11 @@ class LogMealRequest(StrictRequest):
     confidence: Confidence
     raw_text: str
     notes: str | None = None
+    estimated_total_carbohydrate_g: Decimal | None = Field(default=None, ge=0)
+    estimated_total_fat_g: Decimal | None = Field(default=None, ge=0)
+    estimated_total_fiber_g: Decimal | None = Field(default=None, ge=0)
+    estimated_total_sugar_g: Decimal | None = Field(default=None, ge=0)
+    estimated_total_sodium_mg: int | None = Field(default=None, strict=True, ge=0)
 
     def to_domain(self) -> MealDraft:
         return MealDraft(
@@ -67,6 +72,11 @@ class LogMealRequest(StrictRequest):
             items=tuple(item.to_domain() for item in self.items),
             estimated_total_calories=self.estimated_total_calories,
             estimated_total_protein_g=self.estimated_total_protein_g,
+            estimated_total_carbohydrate_g=self.estimated_total_carbohydrate_g,
+            estimated_total_fat_g=self.estimated_total_fat_g,
+            estimated_total_fiber_g=self.estimated_total_fiber_g,
+            estimated_total_sugar_g=self.estimated_total_sugar_g,
+            estimated_total_sodium_mg=self.estimated_total_sodium_mg,
             confidence=self.confidence,
             raw_text=self.raw_text,
             notes=self.notes,
@@ -84,6 +94,11 @@ class MealPatchRequest(StrictRequest):
     confidence: Confidence | None = None
     raw_text: str | None = None
     notes: str | None = None
+    estimated_total_carbohydrate_g: Decimal | None = Field(default=None, ge=0)
+    estimated_total_fat_g: Decimal | None = Field(default=None, ge=0)
+    estimated_total_fiber_g: Decimal | None = Field(default=None, ge=0)
+    estimated_total_sugar_g: Decimal | None = Field(default=None, ge=0)
+    estimated_total_sodium_mg: int | None = Field(default=None, strict=True, ge=0)
 
     @model_validator(mode="after")
     def require_patch_field(self) -> Self:

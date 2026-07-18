@@ -25,7 +25,15 @@ def make_item() -> MealItemDraft:
     )
 
 
-def make_meal(*, idempotency_key: str = "request-1") -> Meal:
+def make_meal(
+    *,
+    idempotency_key: str = "request-1",
+    estimated_total_carbohydrate_g: Decimal | None = None,
+    estimated_total_fat_g: Decimal | None = None,
+    estimated_total_fiber_g: Decimal | None = None,
+    estimated_total_sugar_g: Decimal | None = None,
+    estimated_total_sodium_mg: int | None = None,
+) -> Meal:
     item = MealItem(
         id="item-1",
         meal_id="meal-1",
@@ -50,6 +58,11 @@ def make_meal(*, idempotency_key: str = "request-1") -> Meal:
         items=(item,),
         estimated_total_calories=380,
         estimated_total_protein_g=Decimal("64.04"),
+        estimated_total_carbohydrate_g=estimated_total_carbohydrate_g,
+        estimated_total_fat_g=estimated_total_fat_g,
+        estimated_total_fiber_g=estimated_total_fiber_g,
+        estimated_total_sugar_g=estimated_total_sugar_g,
+        estimated_total_sodium_mg=estimated_total_sodium_mg,
         confidence=Confidence.MEDIUM,
         raw_text="Chicken breast with sauce",
         notes="Sauce included in meal total",
@@ -62,13 +75,41 @@ def make_meal(*, idempotency_key: str = "request-1") -> Meal:
 
 def test_valid_nutrition_is_quantized_and_serialized_as_json_numbers() -> None:
     item = make_item()
-    meal = make_meal()
+    meal = make_meal(
+        estimated_total_carbohydrate_g=Decimal("42.04"),
+        estimated_total_fat_g=Decimal("12.05"),
+        estimated_total_fiber_g=Decimal("8.06"),
+        estimated_total_sugar_g=Decimal("4.04"),
+        estimated_total_sodium_mg=730,
+    )
 
     assert item.estimated_calories == 330
     assert item.estimated_protein_g == Decimal("62.0")
     assert meal.estimated_total_calories == 380
     assert meal.estimated_total_protein_g == Decimal("64.0")
+    assert meal.estimated_total_carbohydrate_g == Decimal("42.0")
+    assert meal.estimated_total_fat_g == Decimal("12.1")
+    assert meal.estimated_total_fiber_g == Decimal("8.1")
+    assert meal.estimated_total_sugar_g == Decimal("4.0")
     assert meal.to_dict()["estimated_total_protein_g"] == 64.0
+    assert meal.to_dict()["estimated_total_sodium_mg"] == 730
+
+
+@pytest.mark.parametrize(
+    "nutrient_values",
+    [
+        {"estimated_total_carbohydrate_g": Decimal("-0.1")},
+        {"estimated_total_fat_g": Decimal("NaN")},
+        {"estimated_total_sodium_mg": -1},
+        {"estimated_total_sodium_mg": True},
+        {"estimated_total_sodium_mg": "730"},
+    ],
+)
+def test_invalid_optional_nutrients_raise_validation_error(
+    nutrient_values: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        make_meal(**nutrient_values)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

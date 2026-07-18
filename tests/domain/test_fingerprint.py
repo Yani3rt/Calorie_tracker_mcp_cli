@@ -8,7 +8,11 @@ from calorie_tracker.domain.fingerprint import creation_fingerprint
 from calorie_tracker.domain.models import Confidence, MealDraft, MealItemDraft, MealType
 
 
-def make_draft(item_values: dict[str, object] | None = None) -> MealDraft:
+def make_draft(
+    item_values: dict[str, object] | None = None,
+    *,
+    estimated_total_carbohydrate_g: Decimal | None = None,
+) -> MealDraft:
     values: dict[str, object] = {
         "name": "Chicken breast",
         "quantity": "200 g",
@@ -28,6 +32,7 @@ def make_draft(item_values: dict[str, object] | None = None) -> MealDraft:
         items=(item,),
         estimated_total_calories=380,
         estimated_total_protein_g=Decimal("64.0"),
+        estimated_total_carbohydrate_g=estimated_total_carbohydrate_g,
         confidence=Confidence.MEDIUM,
         raw_text="Chicken breast with sauce",
         notes="Sauce included in meal total",
@@ -70,3 +75,12 @@ def test_changed_nutrition_changes_fingerprint_and_blank_key_is_rejected() -> No
     assert creation_fingerprint(changed, "request-1") != original
     with pytest.raises(ValidationError, match="idempotency"):
         creation_fingerprint(make_draft(), " ")
+
+
+def test_missing_and_zero_nutrients_have_different_fingerprints() -> None:
+    missing = creation_fingerprint(make_draft(estimated_total_carbohydrate_g=None), "request-1")
+    zero = creation_fingerprint(
+        make_draft(estimated_total_carbohydrate_g=Decimal("0.0")), "request-1"
+    )
+
+    assert missing != zero

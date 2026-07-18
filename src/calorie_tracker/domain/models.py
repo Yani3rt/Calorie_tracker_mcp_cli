@@ -35,7 +35,7 @@ def decimal_to_json_number(value: Decimal) -> float:
     return float(value)
 
 
-def _normalized_protein(value: Decimal, field: str, *, positive: bool = False) -> Decimal:
+def _normalized_grams(value: Decimal, field: str, *, positive: bool = False) -> Decimal:
     if isinstance(value, bool):
         raise ValidationError(f"{field} must be a decimal number.")
     try:
@@ -51,6 +51,10 @@ def _normalized_protein(value: Decimal, field: str, *, positive: bool = False) -
     return protein
 
 
+def _optional_grams(value: Decimal | None, field: str) -> Decimal | None:
+    return None if value is None else _normalized_grams(value, field)
+
+
 def _non_negative_calories(value: int, field: str, *, positive: bool = False) -> int:
     if type(value) is not int:  # bool is an int subclass but is never a valid calorie value.
         raise ValidationError(f"{field} must be an integer.")
@@ -58,6 +62,14 @@ def _non_negative_calories(value: int, field: str, *, positive: bool = False) ->
         comparison = "positive" if positive else "non-negative"
         raise ValidationError(f"{field} must be {comparison}.")
     return value
+
+
+def _optional_non_negative_integer(value: int | None, field: str) -> int | None:
+    return None if value is None else _non_negative_calories(value, field)
+
+
+def optional_decimal_to_json_number(value: Decimal | None) -> float | None:
+    return decimal_to_json_number(value) if value is not None else None
 
 
 def _required_text(value: str, field: str) -> str:
@@ -130,7 +142,7 @@ class MealItemDraft:
         object.__setattr__(
             self,
             "estimated_protein_g",
-            _normalized_protein(self.estimated_protein_g, "Item protein"),
+            _normalized_grams(self.estimated_protein_g, "Item protein"),
         )
         _require_enum(self.confidence, Confidence, "Item confidence")
         object.__setattr__(self, "notes", _optional_text(self.notes, "Item notes"))
@@ -158,6 +170,11 @@ class MealDraft:
     confidence: Confidence
     raw_text: str
     notes: str | None
+    estimated_total_carbohydrate_g: Decimal | None = None
+    estimated_total_fat_g: Decimal | None = None
+    estimated_total_fiber_g: Decimal | None = None
+    estimated_total_sugar_g: Decimal | None = None
+    estimated_total_sodium_mg: int | None = None
 
     def __post_init__(self) -> None:
         if self.local_date is not None:
@@ -177,7 +194,19 @@ class MealDraft:
         object.__setattr__(
             self,
             "estimated_total_protein_g",
-            _normalized_protein(self.estimated_total_protein_g, "Meal protein"),
+            _normalized_grams(self.estimated_total_protein_g, "Meal protein"),
+        )
+        for field_name, label in (
+            ("estimated_total_carbohydrate_g", "Meal carbohydrate"),
+            ("estimated_total_fat_g", "Meal fat"),
+            ("estimated_total_fiber_g", "Meal fiber"),
+            ("estimated_total_sugar_g", "Meal sugar"),
+        ):
+            object.__setattr__(self, field_name, _optional_grams(getattr(self, field_name), label))
+        object.__setattr__(
+            self,
+            "estimated_total_sodium_mg",
+            _optional_non_negative_integer(self.estimated_total_sodium_mg, "Meal sodium"),
         )
         _require_enum(self.confidence, Confidence, "Meal confidence")
         object.__setattr__(self, "raw_text", _required_text(self.raw_text, "Raw text"))
@@ -192,6 +221,17 @@ class MealDraft:
             "items": [item.to_dict() for item in self.items],
             "estimated_total_calories": self.estimated_total_calories,
             "estimated_total_protein_g": decimal_to_json_number(self.estimated_total_protein_g),
+            "estimated_total_carbohydrate_g": optional_decimal_to_json_number(
+                self.estimated_total_carbohydrate_g
+            ),
+            "estimated_total_fat_g": optional_decimal_to_json_number(self.estimated_total_fat_g),
+            "estimated_total_fiber_g": optional_decimal_to_json_number(
+                self.estimated_total_fiber_g
+            ),
+            "estimated_total_sugar_g": optional_decimal_to_json_number(
+                self.estimated_total_sugar_g
+            ),
+            "estimated_total_sodium_mg": self.estimated_total_sodium_mg,
             "confidence": self.confidence.value,
             "raw_text": self.raw_text,
             "notes": self.notes,
@@ -225,7 +265,7 @@ class MealItem:
         object.__setattr__(
             self,
             "estimated_protein_g",
-            _normalized_protein(self.estimated_protein_g, "Item protein"),
+            _normalized_grams(self.estimated_protein_g, "Item protein"),
         )
         _require_enum(self.confidence, Confidence, "Item confidence")
         object.__setattr__(self, "notes", _optional_text(self.notes, "Item notes"))
@@ -264,6 +304,11 @@ class Meal:
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None
+    estimated_total_carbohydrate_g: Decimal | None = None
+    estimated_total_fat_g: Decimal | None = None
+    estimated_total_fiber_g: Decimal | None = None
+    estimated_total_sugar_g: Decimal | None = None
+    estimated_total_sodium_mg: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _required_text(self.id, "Meal id"))
@@ -290,7 +335,19 @@ class Meal:
         object.__setattr__(
             self,
             "estimated_total_protein_g",
-            _normalized_protein(self.estimated_total_protein_g, "Meal protein"),
+            _normalized_grams(self.estimated_total_protein_g, "Meal protein"),
+        )
+        for field_name, label in (
+            ("estimated_total_carbohydrate_g", "Meal carbohydrate"),
+            ("estimated_total_fat_g", "Meal fat"),
+            ("estimated_total_fiber_g", "Meal fiber"),
+            ("estimated_total_sugar_g", "Meal sugar"),
+        ):
+            object.__setattr__(self, field_name, _optional_grams(getattr(self, field_name), label))
+        object.__setattr__(
+            self,
+            "estimated_total_sodium_mg",
+            _optional_non_negative_integer(self.estimated_total_sodium_mg, "Meal sodium"),
         )
         _require_enum(self.confidence, Confidence, "Meal confidence")
         object.__setattr__(self, "raw_text", _required_text(self.raw_text, "Raw text"))
@@ -314,6 +371,17 @@ class Meal:
             "items": [item.to_dict() for item in self.items],
             "estimated_total_calories": self.estimated_total_calories,
             "estimated_total_protein_g": decimal_to_json_number(self.estimated_total_protein_g),
+            "estimated_total_carbohydrate_g": optional_decimal_to_json_number(
+                self.estimated_total_carbohydrate_g
+            ),
+            "estimated_total_fat_g": optional_decimal_to_json_number(self.estimated_total_fat_g),
+            "estimated_total_fiber_g": optional_decimal_to_json_number(
+                self.estimated_total_fiber_g
+            ),
+            "estimated_total_sugar_g": optional_decimal_to_json_number(
+                self.estimated_total_sugar_g
+            ),
+            "estimated_total_sodium_mg": self.estimated_total_sodium_mg,
             "confidence": self.confidence.value,
             "raw_text": self.raw_text,
             "notes": self.notes,
@@ -345,6 +413,11 @@ class MealPatch:
     confidence: Confidence | _Unset = _UNSET
     raw_text: str | _Unset = _UNSET
     notes: str | None | _Unset = _UNSET
+    estimated_total_carbohydrate_g: Decimal | None | _Unset = _UNSET
+    estimated_total_fat_g: Decimal | None | _Unset = _UNSET
+    estimated_total_fiber_g: Decimal | None | _Unset = _UNSET
+    estimated_total_sugar_g: Decimal | None | _Unset = _UNSET
+    estimated_total_sodium_mg: int | None | _Unset = _UNSET
 
     def __post_init__(self) -> None:
         if isinstance(self.items, _Unset):
@@ -392,6 +465,29 @@ class MealPatch:
                 Decimal,
                 self._value(self.estimated_total_protein_g, meal.estimated_total_protein_g),
             ),
+            estimated_total_carbohydrate_g=cast(
+                Decimal | None,
+                self._value(
+                    self.estimated_total_carbohydrate_g,
+                    meal.estimated_total_carbohydrate_g,
+                ),
+            ),
+            estimated_total_fat_g=cast(
+                Decimal | None,
+                self._value(self.estimated_total_fat_g, meal.estimated_total_fat_g),
+            ),
+            estimated_total_fiber_g=cast(
+                Decimal | None,
+                self._value(self.estimated_total_fiber_g, meal.estimated_total_fiber_g),
+            ),
+            estimated_total_sugar_g=cast(
+                Decimal | None,
+                self._value(self.estimated_total_sugar_g, meal.estimated_total_sugar_g),
+            ),
+            estimated_total_sodium_mg=cast(
+                int | None,
+                self._value(self.estimated_total_sodium_mg, meal.estimated_total_sodium_mg),
+            ),
             confidence=cast(Confidence, self._value(self.confidence, meal.confidence)),
             raw_text=cast(str, self._value(self.raw_text, meal.raw_text)),
             notes=cast(str | None, self._value(self.notes, meal.notes)),
@@ -421,7 +517,7 @@ class Goal:
         object.__setattr__(
             self,
             "daily_protein_g_target",
-            _normalized_protein(self.daily_protein_g_target, "Daily protein target", positive=True),
+            _normalized_grams(self.daily_protein_g_target, "Daily protein target", positive=True),
         )
         _require_utc_datetime(self.created_at, "Created at")
 

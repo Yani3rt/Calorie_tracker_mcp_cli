@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from calorie_tracker.interfaces.contracts import LogMealRequest, MealFilterRequest
+from calorie_tracker.interfaces.contracts import LogMealRequest, MealFilterRequest, MealPatchRequest
 
 CLI = Path(__file__).parents[2] / ".venv" / "bin" / "calorie-tracker"
 
@@ -40,6 +40,47 @@ def test_contracts_do_not_coerce_boolean_or_string_calories() -> None:
         LogMealRequest.model_validate({**meal_payload(), "estimated_total_calories": "500"})
     with pytest.raises(PydanticValidationError, match="int_type"):
         LogMealRequest.model_validate({**meal_payload(), "estimated_total_calories": True})
+
+
+NUTRIENT_FIELDS = (
+    "estimated_total_carbohydrate_g",
+    "estimated_total_fat_g",
+    "estimated_total_fiber_g",
+    "estimated_total_sugar_g",
+    "estimated_total_sodium_mg",
+)
+
+
+@pytest.mark.parametrize("request_type", [LogMealRequest, MealPatchRequest])
+def test_optional_nutrients_may_be_omitted_or_null(request_type: type[object]) -> None:
+    base_payload = meal_payload() if request_type is LogMealRequest else {"notes": "updated"}
+    omitted = request_type.model_validate(base_payload)  # type: ignore[attr-defined]
+    explicit_nulls = request_type.model_validate(  # type: ignore[attr-defined]
+        {**base_payload, **dict.fromkeys(NUTRIENT_FIELDS)}
+    )
+
+    assert not omitted.model_fields_set.intersection(NUTRIENT_FIELDS)  # type: ignore[attr-defined]
+    assert explicit_nulls.model_fields_set.issuperset(NUTRIENT_FIELDS)  # type: ignore[attr-defined]
+    assert all(getattr(explicit_nulls, field) is None for field in NUTRIENT_FIELDS)
+    omitted_domain = omitted.to_domain()  # type: ignore[attr-defined]
+    explicit_nulls_domain = explicit_nulls.to_domain()  # type: ignore[attr-defined]
+    if request_type is LogMealRequest:
+        assert all(getattr(omitted_domain, field) is None for field in NUTRIENT_FIELDS)
+    else:
+        assert all(getattr(omitted_domain, field) is not None for field in NUTRIENT_FIELDS)
+    assert all(getattr(explicit_nulls_domain, field) is None for field in NUTRIENT_FIELDS)
+
+
+@pytest.mark.parametrize("request_type", [LogMealRequest, MealPatchRequest])
+@pytest.mark.parametrize("invalid_sodium", [True, "730"])
+def test_optional_sodium_requires_a_strict_integer(
+    request_type: type[object], invalid_sodium: object
+) -> None:
+    base_payload = meal_payload() if request_type is LogMealRequest else {"notes": "updated"}
+    with pytest.raises(PydanticValidationError, match="int_type"):
+        request_type.model_validate(  # type: ignore[attr-defined]
+            {**base_payload, "estimated_total_sodium_mg": invalid_sodium}
+        )
 
 
 @pytest.mark.parametrize("source", ["file", "json", "stdin"])
