@@ -93,6 +93,15 @@ def test_wheel_contains_sql_migrations(wheel_path: Path) -> None:
     assert "calorie_tracker/adapters/migrations/001_initial.sql" not in members
 
 
+def test_wheel_identifies_as_v2_release(wheel_path: Path) -> None:
+    assert wheel_path.name == "calorie_tracker_mcp-0.2.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel_path) as wheel:
+        metadata = wheel.read("calorie_tracker_mcp-0.2.0.dist-info/METADATA").decode()
+        package_init = wheel.read("calorie_tracker/__init__.py").decode()
+    assert "Version: 0.2.0\n" in metadata
+    assert '__version__ = "0.2.0"' in package_init
+
+
 @pytest.fixture(scope="session")
 def sdist_path() -> Path:
     result = _run(
@@ -130,6 +139,26 @@ def test_readme_release_commands_reference_assets_shipped_in_sdist(sdist_path: P
     assert "./scripts/uninstall-fedora.sh" in text
     assert "quantity" in text.lower()
     assert "future" in text.lower()
+
+
+def test_readme_documents_v2_nutrient_and_database_contract() -> None:
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    normalized = " ".join(text.split())
+    assert "calorie_tracker_mcp-0.2.0-py3-none-any.whl" in text
+    for field in (
+        "estimated_total_carbohydrate_g",
+        "estimated_total_fat_g",
+        "estimated_total_fiber_g",
+        "estimated_total_sugar_g",
+        "estimated_total_sodium_mg",
+    ):
+        assert field in text
+    assert "all five estimates are optional" in normalized.lower()
+    assert "missing summary values count as zero" in normalized.lower()
+    assert "gram values use one decimal place" in normalized.lower()
+    assert "sodium uses whole milligrams" in normalized.lower()
+    assert "meal items remain calorie/protein-only" in normalized.lower()
+    assert "V2 never migrates, resets, or overwrites a V1 database." in normalized
 
 
 def test_wheel_installs_package_and_both_console_scripts(installed_wheel: Path) -> None:

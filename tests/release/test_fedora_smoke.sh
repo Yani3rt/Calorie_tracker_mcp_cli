@@ -84,6 +84,7 @@ export CALORIE_TRACKER_TIMEZONE=America/New_York
   "meal_type":"lunch",
   "estimated_total_calories":500,
   "estimated_total_protein_g":35,
+  "estimated_total_carbohydrate_g":42.3,
   "confidence":"medium",
   "raw_text":"Fedora smoke-test lunch"
 }' >"$tmp_root/meal.json"
@@ -102,6 +103,7 @@ assert doctor["ok"] is True
 assert doctor["data"]["doctor"]["schema_version"] == 2
 assert meal["ok"] is True
 assert meal["data"]["meal"]["idempotency_key"] == "fedora-smoke-1"
+assert meal["data"]["meal"]["estimated_total_carbohydrate_g"] == 42.3
 assert summary["ok"] is True
 assert summary["data"]["summary"]["meal_count"] == 1
 PY

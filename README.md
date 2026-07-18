@@ -20,7 +20,7 @@ Build a wheel from a trusted checkout, then give that exact artifact to the inst
 
 ```bash
 python3 -m build
-./scripts/install-fedora.sh "$PWD/dist/calorie_tracker_mcp-0.1.0-py3-none-any.whl"
+./scripts/install-fedora.sh "$PWD/dist/calorie_tracker_mcp-0.2.0-py3-none-any.whl"
 ```
 
 The script requires no elevated privileges and does not edit shell configuration. It creates an
@@ -46,6 +46,18 @@ export CALORIE_TRACKER_TIMEZONE=America/New_York
 The environment timezone initializes a new profile. After initialization, the timezone stored in
 that database is authoritative. Inspect or deliberately change it with `profile show` and
 `profile set-timezone`.
+
+## V2 nutrients and database compatibility
+
+V2 profile databases are intentionally incompatible with V1. Back up and retain the V1
+database, then configure CALORIE_TRACKER_DB to a new path before starting V2. V2 never
+migrates, resets, or overwrites a V1 database.
+
+Meals support optional carbohydrate, fat, fiber, sugar, and sodium estimates.
+All five estimates are optional, and missing summary values count as zero.
+Gram values use one decimal place for carbohydrate, fat, fiber, and sugar.
+Sodium uses whole milligrams. Meal items remain calorie/protein-only—the expanded nutrient
+estimates apply to authoritative meal totals.
 
 ## MCP configuration
 
@@ -79,6 +91,11 @@ commands also accept `--output table`.
   "meal_type":"lunch",
   "estimated_total_calories":500,
   "estimated_total_protein_g":35,
+  "estimated_total_carbohydrate_g":42.3,
+  "estimated_total_fat_g":14.7,
+  "estimated_total_fiber_g":5.1,
+  "estimated_total_sugar_g":3.8,
+  "estimated_total_sodium_mg":620,
   "confidence":"medium",
   "raw_text":"Chicken and rice"
 }'
@@ -163,9 +180,10 @@ Protect exports and backups like the source database. Verify a backup before rel
 ## Upgrades
 
 Back up every profile, build or obtain the new trusted wheel, and rerun `install-fedora.sh` with
-that supplied wheel. The managed venv is reused and pip upgrades the package as needed. Then run
-`doctor` once for each unique profile database so pending migrations are applied and checked. Do
-not share a database between old and new application processes during an upgrade.
+that supplied wheel. The managed venv is reused and pip upgrades the package as needed. V2 must
+use a new database path rather than a V1 profile database. Run `doctor` once for each V2 profile
+database to initialize or check its schema. Do not share a database between old and new
+application processes during an upgrade.
 
 ## Removal
 
