@@ -10,6 +10,7 @@ from calorie_tracker.domain.models import (
     Meal,
     MealItem,
     MealItemDraft,
+    MealPatch,
     MealType,
 )
 
@@ -110,6 +111,16 @@ def test_invalid_optional_nutrients_raise_validation_error(
 ) -> None:
     with pytest.raises(ValidationError):
         make_meal(**nutrient_values)  # type: ignore[arg-type]
+
+
+def test_nutrient_patch_omission_preserves_and_explicit_null_clears() -> None:
+    meal = make_meal(estimated_total_carbohydrate_g=Decimal("42.0"))
+
+    preserved = MealPatch(notes="keep carbohydrate").merge(meal)
+    cleared = MealPatch(estimated_total_carbohydrate_g=None).merge(meal)
+
+    assert preserved.estimated_total_carbohydrate_g == Decimal("42.0")
+    assert cleared.estimated_total_carbohydrate_g is None
 
 
 @pytest.mark.parametrize(

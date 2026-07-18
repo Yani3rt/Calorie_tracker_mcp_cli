@@ -70,6 +70,15 @@ def test_mutation_schemas_require_concurrency_fields(tmp_path: Path) -> None:
     tools = {tool.name: tool for tool in result.tools}
 
     assert "idempotency_key" in tools["log_meal"].inputSchema["required"]
+    nutrient_fields = {
+        "estimated_total_carbohydrate_g",
+        "estimated_total_fat_g",
+        "estimated_total_fiber_g",
+        "estimated_total_sugar_g",
+        "estimated_total_sodium_mg",
+    }
+    assert nutrient_fields <= tools["log_meal"].inputSchema["properties"].keys()
+    assert nutrient_fields.isdisjoint(tools["log_meal"].inputSchema["required"])
     for name in ("update_meal", "delete_meal"):
         assert "expected_revision" in tools[name].inputSchema["required"]
         assert tools[name].inputSchema["properties"]["expected_revision"]["minimum"] == 1

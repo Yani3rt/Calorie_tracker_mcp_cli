@@ -252,6 +252,11 @@ def log_meal(
     meal_label: str | None = None,
     items: tuple[MealItemRequest, ...] = (),
     notes: str | None = None,
+    estimated_total_carbohydrate_g: Decimal | None = None,
+    estimated_total_fat_g: Decimal | None = None,
+    estimated_total_fiber_g: Decimal | None = None,
+    estimated_total_sugar_g: Decimal | None = None,
+    estimated_total_sodium_mg: NonNegativeCalories | None = None,
 ) -> Envelope:
     def operation(services: ServiceContainer) -> Envelope:
         request = LogMealRequest.model_validate(
@@ -264,6 +269,11 @@ def log_meal(
                 "items": items,
                 "estimated_total_calories": estimated_total_calories,
                 "estimated_total_protein_g": estimated_total_protein_g,
+                "estimated_total_carbohydrate_g": estimated_total_carbohydrate_g,
+                "estimated_total_fat_g": estimated_total_fat_g,
+                "estimated_total_fiber_g": estimated_total_fiber_g,
+                "estimated_total_sugar_g": estimated_total_sugar_g,
+                "estimated_total_sodium_mg": estimated_total_sodium_mg,
                 "confidence": confidence,
                 "raw_text": raw_text,
                 "notes": notes,

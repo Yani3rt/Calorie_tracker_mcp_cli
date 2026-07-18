@@ -177,9 +177,12 @@ git commit -m "feat: establish incompatible V2 schema"
 - Modify: `src/calorie_tracker/domain/models.py:9-402`
 - Modify: `src/calorie_tracker/domain/fingerprint.py:21-54`
 - Modify: `src/calorie_tracker/interfaces/contracts.py:48-119`
+- Modify: `src/calorie_tracker/interfaces/mcp_server.py:238-291`
 - Test: `tests/domain/test_models.py`
 - Test: `tests/domain/test_fingerprint.py`
 - Test: `tests/interfaces/test_cli_contracts.py`
+- Test: `tests/interfaces/test_mcp_tools.py`
+- Test: `tests/interfaces/test_mcp_contract_parity.py`
 
 **Interfaces:**
 - Produces on `MealDraft`, `Meal`, and `MealPatch`: `estimated_total_carbohydrate_g`, `estimated_total_fat_g`, `estimated_total_fiber_g`, `estimated_total_sugar_g` as `Decimal | None`; `estimated_total_sodium_mg` as `int | None`.
@@ -206,13 +209,15 @@ Add parametrized failures for a negative gram value, `Decimal("NaN")`, negative 
 
 Add a fingerprint test creating two otherwise identical drafts whose carbohydrate values are `None` and `Decimal("0.0")`; assert their fingerprints differ.
 
+Add a merge-level test proving an omitted nutrient patch preserves a populated value while explicit null clears it. Extend MCP schema coverage to assert all five nutrient properties are advertised and optional; the existing MCP/CLI parity tests cover omitted nutrient calls through `_RawArgumentsTool`.
+
 - [ ] **Step 2: Run tests and verify RED**
 
 ```bash
-.venv/bin/pytest tests/domain/test_models.py tests/domain/test_fingerprint.py tests/interfaces/test_cli_contracts.py -q
+.venv/bin/python -m pytest tests/domain/test_models.py tests/domain/test_fingerprint.py tests/interfaces/test_cli_contracts.py tests/interfaces/test_mcp_tools.py tests/interfaces/test_mcp_contract_parity.py -q
 ```
 
-Expected: constructors and Pydantic models reject the unknown keyword arguments, and fingerprints do not yet include nutrients.
+Expected: constructors and Pydantic models reject the unknown keyword arguments, fingerprints do not yet include nutrients, and MCP discovery does not advertise the nutrient properties.
 
 - [ ] **Step 3: Implement normalized optional fields**
 
@@ -255,6 +260,8 @@ estimated_total_sodium_mg: int | None = Field(default=None, strict=True, ge=0)
 
 Forward them from create `to_domain()`. Leave them out of `MealPatchRequest.non_nullable` so explicit null clears them; its existing `model_fields_set` loop forwards omission versus null correctly.
 
+Keep the MCP callable atomic with its request model: add the same five optional parameters to `mcp_server.log_meal` and forward them into `LogMealRequest.model_validate()`. Use `NonNegativeCalories | None` for sodium so FastMCP advertises and enforces strict, whole, non-negative input.
+
 - [ ] **Step 4: Run tests and verify GREEN**
 
 Run the Step 2 command. Expected: all selected tests pass.
@@ -262,7 +269,7 @@ Run the Step 2 command. Expected: all selected tests pass.
 - [ ] **Step 5: Commit domain and contracts**
 
 ```bash
-git add src/calorie_tracker/domain/models.py src/calorie_tracker/domain/fingerprint.py src/calorie_tracker/interfaces/contracts.py tests/domain/test_models.py tests/domain/test_fingerprint.py tests/interfaces/test_cli_contracts.py
+git add src/calorie_tracker/domain/models.py src/calorie_tracker/domain/fingerprint.py src/calorie_tracker/interfaces/contracts.py src/calorie_tracker/interfaces/mcp_server.py tests/domain/test_models.py tests/domain/test_fingerprint.py tests/interfaces/test_cli_contracts.py tests/interfaces/test_mcp_tools.py tests/interfaces/test_mcp_contract_parity.py docs/superpowers/plans/2026-07-18-v2-expanded-nutrients.md
 git commit -m "feat: model optional V2 nutrients"
 ```
 
@@ -423,25 +430,20 @@ git commit -m "feat: summarize V2 nutrients"
 
 ---
 
-### Task 5: Expose V2 nutrients through MCP, CLI tables, and exports
+### Task 5: Expose V2 nutrients through CLI tables and exports
 
 **Files:**
-- Modify: `src/calorie_tracker/interfaces/mcp_server.py:238-291`
 - Modify: `src/calorie_tracker/interfaces/output.py:20-70`
 - Modify: `src/calorie_tracker/application/exports.py:10-145`
-- Test: `tests/interfaces/test_mcp_tools.py`
-- Test: `tests/interfaces/test_mcp_contract_parity.py`
 - Test: `tests/interfaces/test_cli_meals.py`
 - Test: `tests/interfaces/test_cli_reporting.py`
 - Test: `tests/application/test_exports.py`
 
 **Interfaces:**
 - Consumes: domain, request, and summary fields from Tasks 2-4.
-- Produces: optional arguments on MCP `log_meal`, expanded JSON/CSV output, and visible table columns.
+- Produces: expanded JSON/CSV output and visible table columns. Task 2 already keeps the MCP `log_meal` signature and schema synchronized with `LogMealRequest`.
 
 - [ ] **Step 1: Write failing interface and export tests**
-
-Extend the shared MCP/CLI meal payload with all five values and assert exact meal/daily-total parity. Inspect MCP tool discovery and assert `log_meal.inputSchema.properties` contains every new field and does not list them in `required`.
 
 For CSV export, assert the header contains this order after protein:
 
@@ -460,35 +462,25 @@ Assert a null estimate renders as an empty CSV cell and JSON exports render it a
 - [ ] **Step 2: Run tests and verify RED**
 
 ```bash
-.venv/bin/pytest tests/interfaces/test_mcp_tools.py tests/interfaces/test_mcp_contract_parity.py tests/interfaces/test_cli_meals.py tests/interfaces/test_cli_reporting.py tests/application/test_exports.py -q
+.venv/bin/python -m pytest tests/interfaces/test_cli_meals.py tests/interfaces/test_cli_reporting.py tests/application/test_exports.py -q
 ```
 
-Expected: MCP discovery, CSV headers, and table headers omit the new fields.
+Expected: CSV headers and table headers omit the new fields. MCP discovery already exposes the optional nutrient properties from Task 2.
 
 - [ ] **Step 3: Implement interface exposure**
 
-Add these optional parameters after the existing optional `log_meal` parameters and pass them into `LogMealRequest.model_validate()`:
-
-```python
-estimated_total_carbohydrate_g: Decimal | None = None,
-estimated_total_fat_g: Decimal | None = None,
-estimated_total_fiber_g: Decimal | None = None,
-estimated_total_sugar_g: Decimal | None = None,
-estimated_total_sodium_mg: NonNegativeCalories | None = None,
-```
-
-Use `NonNegativeCalories` for strict, whole, non-negative sodium input. CLI JSON create/update automatically use the expanded Pydantic contracts.
+CLI JSON create/update already use the expanded Pydantic contracts from Task 2.
 
 Add the five external names to `CSV_COLUMNS`. Render `""` for null values, `str(decimal)` for known gram values, and the integer for known sodium. Add the same fields to meal-list and summary table row/header tuples.
 
 - [ ] **Step 4: Run tests and verify GREEN**
 
-Run the Step 2 command. Expected: all selected tests pass and MCP/CLI response data remains equal.
+Run the Step 2 command. Expected: all selected CLI/export tests pass.
 
 - [ ] **Step 5: Commit interfaces and exports**
 
 ```bash
-git add src/calorie_tracker/interfaces/mcp_server.py src/calorie_tracker/interfaces/output.py src/calorie_tracker/application/exports.py tests/interfaces/test_mcp_tools.py tests/interfaces/test_mcp_contract_parity.py tests/interfaces/test_cli_meals.py tests/interfaces/test_cli_reporting.py tests/application/test_exports.py
+git add src/calorie_tracker/interfaces/output.py src/calorie_tracker/application/exports.py tests/interfaces/test_cli_meals.py tests/interfaces/test_cli_reporting.py tests/application/test_exports.py
 git commit -m "feat: expose V2 nutrients across interfaces"
 ```
 
