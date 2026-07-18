@@ -177,13 +177,99 @@ are refused unless `--overwrite` is explicit.
 
 Protect exports and backups like the source database. Verify a backup before relying on it.
 
-## Upgrades
+## Upgrade from V1 to V2
 
-Back up every profile, build or obtain the new trusted wheel, and rerun `install-fedora.sh` with
-that supplied wheel. The managed venv is reused and pip upgrades the package as needed. V2 must
-use a new database path rather than a V1 profile database. Run `doctor` once for each V2 profile
-database to initialize or check its schema. Do not share a database between old and new
-application processes during an upgrade.
+V2 uses a new, incompatible database. Do not install V2 until the V1 database is backed up and
+the exact V1 wheel is retained for rollback. The upgrade replaces both executables in the shared
+managed venv, but it never changes the V1 database.
+
+### 1. Back up V1 and retain rollback assets
+
+Set absolute paths for the current profile, its backup, both wheels, and the managed CLI. Place
+the exact trusted `0.1.0` wheel used by the current installation at `V1_WHEEL` before continuing:
+
+```bash
+CLI="$HOME/.local/share/calorie-tracker/venv/bin/calorie-tracker"
+V1_DB="$HOME/.local/share/calorie-tracker/profiles/alex/calories.db"
+V1_BACKUP="$HOME/private/calories-v1-backup.db"
+V1_WHEEL="$HOME/private/calorie_tracker_mcp-0.1.0-py3-none-any.whl"
+V2_WHEEL="$PWD/dist/calorie_tracker_mcp-0.2.0-py3-none-any.whl"
+
+test -f "$V1_WHEEL"
+CALORIE_TRACKER_DB="$V1_DB" "$CLI" doctor --pretty
+CALORIE_TRACKER_DB="$V1_DB" "$CLI" db backup "$V1_BACKUP"
+```
+
+Keep both `V1_DB` and `V1_BACKUP`. Do not rename, replace, or delete the V1 database.
+
+### 2. Build and install V2
+
+From a trusted V2 checkout, build the wheel and pass that exact artifact to the installer:
+
+```bash
+python3 -m build
+test -f "$V2_WHEEL"
+./scripts/install-fedora.sh "$V2_WHEEL"
+```
+
+The installer upgrades the existing managed venv in place. Its `calorie-tracker` CLI and
+`calorie-tracker-mcp` server now both run version `0.2.0`; their absolute paths stay the same.
+
+### 3. Initialize the new V2 database for the CLI
+
+Choose a new absolute path. Never set `V2_DB` to `V1_DB`:
+
+```bash
+V2_DB="$HOME/.local/share/calorie-tracker/profiles/alex-v2/calories.db"
+export CALORIE_TRACKER_DB="$V2_DB"
+export CALORIE_TRACKER_TIMEZONE=America/New_York
+
+"$CLI" doctor --pretty
+"$CLI" profile show --pretty
+"$CLI" meal list --pretty
+```
+
+`doctor` creates the V2 database and reports schema version `2`. A new V2 profile starts with no
+meals or goals.
+
+### 4. Update the MCP configuration
+
+Point the MCP server at the same new V2 database. For example:
+
+```json
+{
+  "command": "/home/alex/.local/share/calorie-tracker/venv/bin/calorie-tracker-mcp",
+  "env": {
+    "CALORIE_TRACKER_DB": "/home/alex/.local/share/calorie-tracker/profiles/alex-v2/calories.db",
+    "CALORIE_TRACKER_TIMEZONE": "America/New_York"
+  }
+}
+```
+
+Save the configuration, restart the MCP client, and verify that its calorie-tracker server
+starts cleanly and exposes the expected tools, including `log_meal`, `list_meals`, and
+`get_summary`.
+
+### 5. Understand the data boundary
+
+V2 does not import or migrate V1 meal data. The new V2 database starts empty, while the original
+V1 database remains unchanged at `V1_DB`. Keep the two database paths separate; do not share a
+database between V1 and V2 processes.
+
+### 6. Roll back to V1
+
+Stop the MCP client before rollback. Reinstall the retained V1 wheel, restore the original CLI
+database environment, and change the MCP configuration back to the original V1 database path:
+
+```bash
+./scripts/install-fedora.sh "$V1_WHEEL"
+export CALORIE_TRACKER_DB="$V1_DB"
+CALORIE_TRACKER_DB="$V1_DB" "$CLI" doctor --pretty
+```
+
+Then restore the MCP configuration's `CALORIE_TRACKER_DB` value to the absolute V1 path and
+restart the MCP client. Never open the V1 database with the V2 executable. Data written to the
+separate V2 database is not merged back into V1.
 
 ## Removal
 

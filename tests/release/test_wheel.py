@@ -163,6 +163,34 @@ def test_readme_documents_v2_nutrient_and_database_contract() -> None:
     assert "V2 never migrates, resets, or overwrites a V1 database." in normalized
 
 
+def test_readme_documents_v1_to_v2_operational_upgrade() -> None:
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    normalized = " ".join(text.split())
+
+    assert "## Upgrade from V1 to V2" in text
+    assert 'V1_DB="$HOME/.local/share/calorie-tracker/profiles/alex/calories.db"' in text
+    assert 'V2_DB="$HOME/.local/share/calorie-tracker/profiles/alex-v2/calories.db"' in text
+    assert (
+        'V1_WHEEL="$HOME/private/calorie_tracker_mcp-0.1.0-py3-none-any.whl"' in text
+    )
+    assert 'V2_WHEEL="$PWD/dist/calorie_tracker_mcp-0.2.0-py3-none-any.whl"' in text
+    assert 'CALORIE_TRACKER_DB="$V1_DB" "$CLI" db backup "$V1_BACKUP"' in text
+    assert './scripts/install-fedora.sh "$V2_WHEEL"' in text
+    assert 'export CALORIE_TRACKER_DB="$V2_DB"' in text
+    assert '"$CLI" doctor --pretty' in text
+    assert (
+        '"command": "/home/alex/.local/share/calorie-tracker/venv/bin/'
+        'calorie-tracker-mcp"' in text
+    )
+    assert (
+        '"CALORIE_TRACKER_DB": "/home/alex/.local/share/calorie-tracker/'
+        'profiles/alex-v2/calories.db"' in text
+    )
+    assert "restart the mcp client" in normalized.lower()
+    assert "does not import or migrate V1 meal data" in normalized
+    assert './scripts/install-fedora.sh "$V1_WHEEL"' in text
+
+
 def test_wheel_installs_package_and_both_console_scripts(installed_wheel: Path) -> None:
     python = installed_wheel / "bin" / "python"
     result = _run(
